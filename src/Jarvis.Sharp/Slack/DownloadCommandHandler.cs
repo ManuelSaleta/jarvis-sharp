@@ -15,19 +15,25 @@ public class DownloadCommandHandler : ISlashCommandHandler
     private readonly RateLimiter _rateLimiter;
     private readonly CandidateStateStore _stateStore;
     private readonly IMediaSyncDispatcher _dispatcher;
+    private readonly ISlackApiClient? _slackClient;
+    private readonly SlackChannelRouter _channelRouter;
 
     public DownloadCommandHandler(
         ILogger<DownloadCommandHandler> logger,
         AuthorizationGuard authGuard,
         RateLimiter rateLimiter,
         CandidateStateStore stateStore,
-        IMediaSyncDispatcher dispatcher)
+        IMediaSyncDispatcher dispatcher,
+        ISlackApiClient? slackClient = null,
+        SlackChannelRouter? channelRouter = null)
     {
         _logger = logger;
         _authGuard = authGuard;
         _rateLimiter = rateLimiter;
         _stateStore = stateStore;
         _dispatcher = dispatcher;
+        _slackClient = slackClient;
+        _channelRouter = channelRouter ?? new SlackChannelRouter();
     }
 
     public async Task<SlashCommandResponse> Handle(SlashCommand command)
@@ -44,7 +50,34 @@ public class DownloadCommandHandler : ISlashCommandHandler
                 return new SlashCommandResponse
                 {
                     ResponseType = ResponseType.Ephemeral,
-                    Message = new Message { Text = "⚠️ Please specify candidate item numbers or a title (e.g. `/download 1 3 6` or `/download Inception 2010`)." }
+                    Message = new Message
+                    {
+                        Text = "⚠️ Please specify candidate item numbers, a title, or a subcommand (e.g. `/download 1 3 6`, `/download Inception 2010`, `/download status`, or `/download organize [--apply]`)."
+                    }
+                };
+            }
+
+            if (string.Equals(rawText, "status", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(rawText, "progress", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(rawText, "queue", StringComparison.OrdinalIgnoreCase))
+            {
+                var statusText = await _dispatcher.GetSyncStatusAsync();
+                return new SlashCommandResponse
+                {
+                    ResponseType = ResponseType.InChannel,
+                    Message = new Message { Text = statusText }
+                };
+            }
+
+            if (rawText.StartsWith("organize", StringComparison.OrdinalIgnoreCase))
+            {
+                var apply = rawText.Contains("--apply", StringComparison.OrdinalIgnoreCase) ||
+                            rawText.Contains("apply", StringComparison.OrdinalIgnoreCase);
+                var organizeSummary = await _dispatcher.TriggerLibraryOrganizeAsync(dryRun: !apply);
+                return new SlashCommandResponse
+                {
+                    ResponseType = ResponseType.InChannel,
+                    Message = new Message { Text = organizeSummary }
                 };
             }
 
@@ -55,6 +88,8 @@ public class DownloadCommandHandler : ISlashCommandHandler
                 var directResult = await _dispatcher.DispatchDirectQueryAsync(
                     rawText,
                     requestedBy: $"slack:{verifiedUser}");
+
+                await MirrorActivityToDedicatedChannelAsync(command.ChannelId, directResult.SummaryText);
 
                 return new SlashCommandResponse
                 {
@@ -77,6 +112,8 @@ public class DownloadCommandHandler : ISlashCommandHandler
                 latestBatch?.BatchId,
                 indices,
                 requestedBy: $"slack:{verifiedUser}");
+
+            await MirrorActivityToDedicatedChannelAsync(command.ChannelId, result.SummaryText);
 
             return new SlashCommandResponse
             {
@@ -110,6 +147,30 @@ public class DownloadCommandHandler : ISlashCommandHandler
                 ResponseType = ResponseType.Ephemeral,
                 Message = new Message { Text = $"⚠️ Failed to process /download command: {ex.Message}" }
             };
+        }
+    }
+
+    private async Task MirrorActivityToDedicatedChannelAsync(string? sourceChannelId, string summaryText)
+    {
+        var activityChannel = _channelRouter.ActivityChannelId;
+        if (_slackClient == null ||
+            string.IsNullOrWhiteSpace(activityChannel) ||
+            string.Equals(sourceChannelId, activityChannel, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        try
+        {
+            await _slackClient.Chat.PostMessage(new Message
+            {
+                Channel = activityChannel,
+                Text = $"🎬 {summaryText}"
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to mirror media activity summary to SLACK_ACTIVITY_CHANNEL '{Channel}'.", activityChannel);
         }
     }
 
