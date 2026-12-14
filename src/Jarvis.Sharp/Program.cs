@@ -46,6 +46,7 @@ public static class Program
         // Security & State
         builder.Services.AddSingleton(new AuthorizationGuard());
         builder.Services.AddSingleton(new RateLimiter(maxRequests: 10, windowSeconds: 60.0));
+        builder.Services.AddSingleton<SlackChannelRouter>();
         builder.Services.AddSingleton(sp => new CandidateStateStore(
             stateFilePath: Environment.GetEnvironmentVariable("CANDIDATE_STATE_PATH"),
             logger: sp.GetService<ILogger<CandidateStateStore>>()));
@@ -97,6 +98,8 @@ public static class Program
 
             // Slash Commands
             c.RegisterSlashCommandHandler<DownloadCommandHandler>("/download");
+            c.RegisterSlashCommandHandler<ProgressCommandHandler>("/progress");
+            c.RegisterSlashCommandHandler<ProgressCommandHandler>("/status");
             c.RegisterSlashCommandHandler<AgyCommandHandler>("/agy");
 
             // Interactive Block Actions

@@ -905,4 +905,110 @@ public class StateAndCommandTests
         public Task<RestartDeploymentResult> RestartDeploymentAsync(string ns, string deployment, CancellationToken cancellationToken = default)
             => Task.FromResult(new RestartDeploymentResult(ns, deployment, true, "restarted"));
     }
+
+    [Fact]
+    public void SlackChannelRouter_ShouldIsolateActivityChannel_AndFallbackToAlertsChannelWhenUnset()
+    {
+        var isolated = new Jarvis.Sharp.Slack.SlackChannelRouter(k => k switch
+        {
+            "SLACK_ALERTS_CHANNEL" => "C_ALERTS",
+            "SLACK_ACTIVITY_CHANNEL" => "C_ACTIVITY",
+            _ => null
+        });
+        Assert.Equal("C_ALERTS", isolated.AlertsChannelId);
+        Assert.Equal("C_ACTIVITY", isolated.ActivityChannelId);
+        Assert.True(isolated.HasDedicatedActivityChannel);
+
+        var fallback = new Jarvis.Sharp.Slack.SlackChannelRouter(k => k switch
+        {
+            "SLACK_ALERTS_CHANNEL" => "C_ALERTS",
+            _ => null
+        });
+        Assert.Equal("C_ALERTS", fallback.AlertsChannelId);
+        Assert.Equal("C_ALERTS", fallback.ActivityChannelId);
+        Assert.False(fallback.HasDedicatedActivityChannel);
+
+        Assert.True(Jarvis.Sharp.Slack.SlackChannelRouter.IsRoutineActivityMessage(":arrow_down: *Download Started* (Movies)"));
+        Assert.True(Jarvis.Sharp.Slack.SlackChannelRouter.IsRoutineActivityMessage(":sparkles: *Movie Quality Upgrade Found*"));
+        Assert.False(Jarvis.Sharp.Slack.SlackChannelRouter.IsRoutineActivityMessage("[FIRING] K3s Pod CrashLooping namespace=media"));
+    }
+
+    [Fact]
+    public async Task ProgressAndDownloadStatusCommands_ShouldQueryMediaSyncStatusAndFormatProgressBars()
+    {
+        const string statusJson = """
+        {
+          "status": "ok",
+          "active_downloads": [
+            {
+              "hash": "abc123",
+              "name": "Inception.2010.2160p.UHD.BluRay.x265.mkv",
+              "progress_percent": 62.5,
+              "download_speed_bps": 15728640,
+              "eta_seconds": 185,
+              "is_upgrade": true
+            }
+          ],
+          "pending_transfers": [],
+          "recent_synced": [
+            { "title": "Dune: Part Two 2024", "is_upgrade": false }
+          ]
+        }
+        """;
+
+        var httpHandler = new StubGeminiHttpHandler(System.Net.HttpStatusCode.OK, statusJson);
+        var origUrl = Environment.GetEnvironmentVariable("MEDIA_SYNC_WEBHOOK_URL");
+        var origSecret = Environment.GetEnvironmentVariable("WEBHOOK_SECRET_TOKEN");
+        try
+        {
+            Environment.SetEnvironmentVariable("MEDIA_SYNC_WEBHOOK_URL", "http://media-sync.local:5050/api/v1/sync/trigger");
+            Environment.SetEnvironmentVariable("WEBHOOK_SECRET_TOKEN", "test-shared-secret-12345");
+
+            var stateStore = new CandidateStateStore();
+            var dispatcher = new MediaSyncDispatcher(new HttpClient(httpHandler), stateStore, new AlwaysMissingPlexService());
+            var auth = new AuthorizationGuard("U_ADMIN");
+            var limiter = new RateLimiter();
+
+            var progressHandler = new Jarvis.Sharp.Slack.ProgressCommandHandler(
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<Jarvis.Sharp.Slack.ProgressCommandHandler>.Instance,
+                auth,
+                limiter,
+                dispatcher);
+
+            var resp = await progressHandler.Handle(new SlackNet.Interaction.SlashCommand
+            {
+                UserId = "U_ADMIN",
+                ChannelId = "C_ACTIVITY",
+                Command = "/progress"
+            });
+
+            Assert.Equal(SlackNet.Interaction.ResponseType.InChannel, resp.ResponseType);
+            Assert.Contains("62.5%", resp.Message.Text);
+            Assert.Contains("15.0 MB/s", resp.Message.Text);
+            Assert.Contains("Quality Upgrade", resp.Message.Text);
+            Assert.Contains("Dune: Part Two 2024", resp.Message.Text);
+            Assert.Equal("http://media-sync.local:5050/api/v1/sync/status", httpHandler.LastRequest!.RequestUri!.ToString());
+
+            var downloadHandler = new Jarvis.Sharp.Slack.DownloadCommandHandler(
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<Jarvis.Sharp.Slack.DownloadCommandHandler>.Instance,
+                auth,
+                limiter,
+                stateStore,
+                dispatcher);
+
+            var dlStatusResp = await downloadHandler.Handle(new SlackNet.Interaction.SlashCommand
+            {
+                UserId = "U_ADMIN",
+                ChannelId = "C_ACTIVITY",
+                Command = "/download",
+                Text = "status"
+            });
+            Assert.Contains("62.5%", dlStatusResp.Message.Text);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("MEDIA_SYNC_WEBHOOK_URL", origUrl);
+            Environment.SetEnvironmentVariable("WEBHOOK_SECRET_TOKEN", origSecret);
+        }
+    }
 }

@@ -22,12 +22,14 @@ public class AlertMessageEventHandler : IEventHandler<MessageEvent>
     public AlertMessageEventHandler(
         ILogger<AlertMessageEventHandler> logger,
         IAgentBridge agentBridge,
-        ISlackApiClient slackClient)
+        ISlackApiClient slackClient,
+        SlackChannelRouter? channelRouter = null)
     {
         _logger = logger;
         _agentBridge = agentBridge;
         _slackClient = slackClient;
-        _alertsChannelId = (Environment.GetEnvironmentVariable("SLACK_ALERTS_CHANNEL") ?? string.Empty).Trim();
+        _alertsChannelId = channelRouter?.AlertsChannelId
+                           ?? (Environment.GetEnvironmentVariable("SLACK_ALERTS_CHANNEL") ?? string.Empty).Trim();
     }
 
     public static (string Namespace, string Deployment, string Pod) ExtractAlertTargets(string alertText)
@@ -60,7 +62,7 @@ public class AlertMessageEventHandler : IEventHandler<MessageEvent>
         }
 
         var text = slackEvent.Text;
-        if (string.IsNullOrWhiteSpace(text))
+        if (string.IsNullOrWhiteSpace(text) || SlackChannelRouter.IsRoutineActivityMessage(text))
         {
             return;
         }
