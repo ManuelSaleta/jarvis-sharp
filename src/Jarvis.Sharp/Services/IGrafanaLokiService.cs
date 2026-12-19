@@ -26,15 +26,8 @@ public interface IGrafanaLokiService
         CancellationToken cancellationToken = default);
 }
 
-public class GrafanaLokiService : IGrafanaLokiService
+public class GrafanaLokiService(HttpClient httpClient) : IGrafanaLokiService
 {
-    private readonly HttpClient _httpClient;
-
-    public GrafanaLokiService(HttpClient httpClient)
-    {
-        _httpClient = httpClient;
-    }
-
     public async Task<LokiQueryResult> QueryLogsAsync(
         string query,
         string? startTime = null,
@@ -76,7 +69,7 @@ public class GrafanaLokiService : IGrafanaLokiService
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.UserAgent.ParseAdd("Mozilla/5.0 (compatible; HomelabChatOps/1.0)");
 
-        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        using var response = await httpClient.SendAsync(request, cancellationToken);
         response.EnsureSuccessStatusCode();
 
         using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);

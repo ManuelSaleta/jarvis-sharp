@@ -8,7 +8,7 @@ on:
 
 jobs:
   build-and-test:
-    name: Build & Test (.NET 10)
+    name: Build, Test & Pack (.NET 10)
     runs-on: ubuntu-latest
 
     steps:
@@ -28,6 +28,9 @@ jobs:
 
     - name: Run Tests
       run: dotnet test Jarvis.Sharp.slnx --no-build --configuration Release --verbosity normal
+
+    - name: Pack NuGet Package
+      run: dotnet pack src/Jarvis.Sharp/Jarvis.Sharp.csproj --no-build --configuration Release --output ./nupkg
 
   container-build:
     name: Container Build & Publish
@@ -70,3 +73,5 @@ jobs:
         push: ${{ github.event_name != 'pull_request' }}
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max

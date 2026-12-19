@@ -2,6 +2,7 @@ namespace Jarvis.Sharp.Security;
 
 using System.Security.Cryptography;
 using System.Text;
+using Sync.Sharp.Services;
 
 public static class HmacSigner
 {
@@ -20,15 +21,38 @@ public static class HmacSigner
 
     public static bool VerifySignature(string secret, byte[] payload, string? signatureHeader)
     {
-        if (string.IsNullOrWhiteSpace(secret) || string.IsNullOrWhiteSpace(signatureHeader) || payload == null)
+        if (payload == null)
         {
             return false;
         }
 
-        var expected = ComputeSignature(secret, payload);
-        var expectedBytes = Encoding.UTF8.GetBytes(expected);
-        var actualBytes = Encoding.UTF8.GetBytes(signatureHeader.Trim());
+        return HmacSignatureValidator.VerifySignature(secret, payload, signatureHeader);
+    }
 
-        return CryptographicOperations.FixedTimeEquals(expectedBytes, actualBytes);
+    public static bool VerifyBearerToken(string? expectedSecret, string? authorizationHeader)
+    {
+        if (string.IsNullOrWhiteSpace(expectedSecret) || string.IsNullOrWhiteSpace(authorizationHeader))
+        {
+            return false;
+        }
+
+        var header = authorizationHeader.Trim();
+        const string bearerPrefix = "Bearer ";
+        if (!header.StartsWith(bearerPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var providedToken = header[bearerPrefix.Length..].Trim();
+        if (string.IsNullOrEmpty(providedToken))
+        {
+            return false;
+        }
+
+        var expectedBytes = Encoding.UTF8.GetBytes(expectedSecret.Trim());
+        var actualBytes = Encoding.UTF8.GetBytes(providedToken);
+
+        return expectedBytes.Length == actualBytes.Length &&
+               CryptographicOperations.FixedTimeEquals(expectedBytes, actualBytes);
     }
 }

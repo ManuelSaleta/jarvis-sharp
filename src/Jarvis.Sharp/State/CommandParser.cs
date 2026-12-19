@@ -11,7 +11,7 @@ public static partial class CommandParser
     {
         if (string.IsNullOrWhiteSpace(text))
         {
-            return Array.Empty<int>();
+            return [];
         }
 
         var results = new List<int>();

@@ -1,0 +1,72 @@
+name: Publish to NuGet
+
+on:
+  release:
+    types: [ published ]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional package version override (leave empty to use csproj version)'
+        required: false
+        type: string
+      nuget_user:
+        description: 'NuGet.org account/organization name (defaults to NUGET_USERNAME repo var or ChaoticDreams)'
+        required: false
+        type: string
+
+jobs:
+  publish:
+    name: Build, Pack & Push NuGet
+    runs-on: ubuntu-latest
+    environment: dev
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: '10.0.x'
+
+    - name: Restore dependencies
+      run: dotnet restore Jarvis.Sharp.slnx
+
+    - name: Build Release
+      run: dotnet build Jarvis.Sharp.slnx --no-restore --configuration Release
+
+    - name: Run Tests
+      run: dotnet test Jarvis.Sharp.slnx --no-build --configuration Release --verbosity normal
+
+    - name: Pack NuGet Package
+      run: |
+        if [ -n "${{ github.event.inputs.version }}" ]; then
+          dotnet pack src/Jarvis.Sharp/Jarvis.Sharp.csproj --no-build --configuration Release -p:PackageVersion=${{ github.event.inputs.version }} --output ./nupkg
+        else
+          dotnet pack src/Jarvis.Sharp/Jarvis.Sharp.csproj --no-build --configuration Release --output ./nupkg
+        fi
+
+    - name: Authenticate with NuGet.org (Trusted Publishing)
+      id: login
+      uses: NuGet/login@v1
+      with:
+        user: ${{ inputs.nuget_user || vars.NUGET_USERNAME || 'ChaoticDreams' }}
+
+    - name: Push to NuGet.org
+      run: |
+        dotnet nuget push ./nupkg/*.nupkg \
+          --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" \
+          --source https://api.nuget.org/v3/index.json \
+          --skip-duplicate
+
+    - name: Push to GitHub Packages
+      run: |
+        dotnet nuget push ./nupkg/*.nupkg \
+          --api-key "${{ secrets.GITHUB_TOKEN }}" \
+          --source "https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json" \
+          --no-symbols \
+          --skip-duplicate

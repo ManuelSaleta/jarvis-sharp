@@ -6,6 +6,13 @@ using Microsoft.Extensions.Logging;
 
 public class CandidateStateStore
 {
+    private static readonly JsonSerializerOptions PersistJsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        PropertyNameCaseInsensitive = true
+    };
+
     private readonly TimeSpan _ttl;
     private readonly string? _stateFilePath;
     private readonly ILogger<CandidateStateStore>? _logger;
@@ -64,7 +71,7 @@ public class CandidateStateStore
         var batch = GetBatch(batchId, now);
         if (batch == null)
         {
-            return Array.Empty<CandidateItem>();
+            return [];
         }
 
         var indexSet = new HashSet<int>(indices);
@@ -108,8 +115,11 @@ public class CandidateStateStore
                     Directory.CreateDirectory(dir);
                 }
 
-                var json = JsonSerializer.Serialize(_batches.Values, new JsonSerializerOptions { WriteIndented = true });
-                File.WriteAllText(_stateFilePath, json);
+                // Atomic temp-file write + rename matching Sync.Sharp JsonStateStore conventions
+                var tempPath = $"{_stateFilePath}.tmp";
+                var json = JsonSerializer.Serialize(_batches.Values, PersistJsonOptions);
+                File.WriteAllText(tempPath, json);
+                File.Move(tempPath, _stateFilePath, overwrite: true);
             }
             catch (Exception ex)
             {
@@ -134,7 +144,7 @@ public class CandidateStateStore
             try
             {
                 var json = File.ReadAllText(_stateFilePath);
-                var loaded = JsonSerializer.Deserialize<List<CandidateBatch>>(json);
+                var loaded = JsonSerializer.Deserialize<List<CandidateBatch>>(json, PersistJsonOptions);
                 if (loaded != null)
                 {
                     foreach (var batch in loaded)

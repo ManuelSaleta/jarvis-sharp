@@ -1,22 +1,31 @@
 namespace Jarvis.Sharp.Slack;
 
+using System.Text;
 using System.Text.RegularExpressions;
+using Jarvis.Sharp.Harness;
 using Jarvis.Sharp.Security;
 using Jarvis.Sharp.Services;
+using Jarvis.Sharp.State;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Simple.Sdk.Abstractions;
+using Simple.Sdk.Models;
+using Simple.Sdk.Slack;
 using SlackNet;
 using SlackNet.Events;
-using SlackNet.WebApi;
 
-public class AppMentionEventHandler : IEventHandler<AppMention>
+[method: ActivatorUtilitiesConstructor]
+public class AppMentionEventHandler(
+    ILogger<AppMentionEventHandler> logger,
+    AuthorizationGuard authGuard,
+    RateLimiter rateLimiter,
+    IAgentBridge agentBridge,
+    ISlackApiClient slackClient,
+    IncidentStateStore? incidentStore = null,
+    IAlertTriageHarness? triageHarness = null,
+    IClientProvider<SlackClient>? slackProvider = null) : IEventHandler<AppMention>
 {
     private static readonly Regex MentionPrefixRegex = new(@"^<@[A-Z0-9]+>\s*", RegexOptions.Compiled);
-
-    private readonly ILogger<AppMentionEventHandler> _logger;
-    private readonly AuthorizationGuard _authGuard;
-    private readonly RateLimiter _rateLimiter;
-    private readonly IAgentBridge _agentBridge;
-    private readonly ISlackApiClient _slackClient;
 
     public AppMentionEventHandler(
         ILogger<AppMentionEventHandler> logger,
@@ -24,12 +33,8 @@ public class AppMentionEventHandler : IEventHandler<AppMention>
         RateLimiter rateLimiter,
         IAgentBridge agentBridge,
         ISlackApiClient slackClient)
+        : this(logger, authGuard, rateLimiter, agentBridge, slackClient, null, null, null)
     {
-        _logger = logger;
-        _authGuard = authGuard;
-        _rateLimiter = rateLimiter;
-        _agentBridge = agentBridge;
-        _slackClient = slackClient;
     }
 
     public async Task Handle(AppMention slackEvent)
@@ -39,20 +44,26 @@ public class AppMentionEventHandler : IEventHandler<AppMention>
 
         try
         {
-            var verifiedUser = _authGuard.RequireAuthorized(userId);
-            _rateLimiter.Check(verifiedUser);
+            var verifiedUser = authGuard.RequireAuthorized(userId);
+            rateLimiter.Check(verifiedUser);
 
             var rawText = slackEvent.Text ?? string.Empty;
             var prompt = MentionPrefixRegex.Replace(rawText, string.Empty).Trim();
 
             if (string.IsNullOrWhiteSpace(prompt))
             {
-                await _slackClient.Chat.PostMessage(new Message
-                {
-                    Channel = slackEvent.Channel,
-                    ThreadTs = threadTs,
-                    Text = "👋 How can I help you? Ask any question or command."
-                });
+                await PostReplyAsync(slackEvent.Channel, threadTs, "👋 How can I help you? Ask any question or refine an active incident proposal.");
+                return;
+            }
+
+            // Check if this @jarvis mention is inside an active #homelab-alerts incident thread
+            var trackedIncident = !string.IsNullOrWhiteSpace(slackEvent.ThreadTs)
+                ? incidentStore?.GetBySlackThread(slackEvent.Channel, slackEvent.ThreadTs)
+                : null;
+
+            if (trackedIncident != null && triageHarness != null && incidentStore != null)
+            {
+                await HandleIncidentThreadRefinementAsync(trackedIncident, prompt, verifiedUser, slackEvent.Channel, threadTs);
                 return;
             }
 
@@ -63,44 +74,94 @@ public class AppMentionEventHandler : IEventHandler<AppMention>
                 ["thread_ts"] = threadTs
             };
 
-            var reply = await _agentBridge.AskAsync(prompt, context);
-
-            await _slackClient.Chat.PostMessage(new Message
-            {
-                Channel = slackEvent.Channel,
-                ThreadTs = threadTs,
-                Text = reply
-            });
+            var reply = await agentBridge.AskAsync(prompt, context);
+            await PostReplyAsync(slackEvent.Channel, threadTs, reply);
         }
         catch (UnauthorizedAccessException uex)
         {
-            _logger.LogWarning("Unauthorized app_mention attempt from '{UserId}': {Message}", userId, uex.Message);
-            await _slackClient.Chat.PostMessage(new Message
-            {
-                Channel = slackEvent.Channel,
-                ThreadTs = threadTs,
-                Text = $"⛔ {uex.Message}"
-            });
+            logger.LogWarning("Unauthorized app_mention attempt from '{UserId}': {Message}", userId, uex.Message);
+            await PostReplyAsync(slackEvent.Channel, threadTs, $"⛔ {uex.Message}");
         }
         catch (RateLimitExceededException rex)
         {
-            _logger.LogWarning("Rate limit exceeded for user '{UserId}': {Message}", userId, rex.Message);
-            await _slackClient.Chat.PostMessage(new Message
-            {
-                Channel = slackEvent.Channel,
-                ThreadTs = threadTs,
-                Text = $"⛔ {rex.Message}"
-            });
+            logger.LogWarning("Rate limit exceeded for user '{UserId}': {Message}", userId, rex.Message);
+            await PostReplyAsync(slackEvent.Channel, threadTs, $"⛔ {rex.Message}");
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to handle app_mention event for user '{UserId}'", userId);
-            await _slackClient.Chat.PostMessage(new Message
+            logger.LogError(ex, "Failed to handle app_mention event for user '{UserId}'", userId);
+            await PostReplyAsync(slackEvent.Channel, threadTs, $"⚠️ Failed to process request: {ex.Message}");
+        }
+    }
+
+    private async Task HandleIncidentThreadRefinementAsync(
+        IncidentRecord incident,
+        string adminPrompt,
+        string verifiedUser,
+        string? channelId,
+        string threadTs)
+    {
+        string? threadHistoryText = null;
+        if (slackProvider != null && !string.IsNullOrWhiteSpace(channelId))
+        {
+            var threadRead = await slackProvider.ReadAsync(new ReadRequest
             {
-                Channel = slackEvent.Channel,
+                Channel = channelId,
                 ThreadTs = threadTs,
-                Text = $"⚠️ Failed to process request: {ex.Message}"
+                Limit = 15
+            });
+            if (threadRead?.Messages is { Count: > 0 })
+            {
+                var sb = new StringBuilder();
+                foreach (var msg in threadRead.Messages)
+                {
+                    sb.AppendLine($"[{msg.User ?? "bot"}]: {msg.Text}");
+                }
+                threadHistoryText = sb.ToString().TrimEnd();
+            }
+        }
+
+        var revisedProposal = await triageHarness!.RefineProposalAsync(incident, adminPrompt, threadHistoryText);
+        var updatedIncident = incidentStore!.UpdateProposal(incident.IncidentId, revisedProposal) ?? incident;
+
+        if (slackProvider != null &&
+            !string.IsNullOrWhiteSpace(updatedIncident.SlackChannelId) &&
+            !string.IsNullOrWhiteSpace(updatedIncident.SlackMessageTs))
+        {
+            await slackProvider.UpdateAsync(updatedIncident.SlackMessageTs, new Message
+            {
+                Channel = updatedIncident.SlackChannelId,
+                Text = $"🔄 Updated Proposal [{updatedIncident.IncidentId}]: {updatedIncident.AlertTitle}",
+                Blocks = BlockKitBuilder.BuildIncidentProposalRawBlocks(updatedIncident)
             });
         }
+
+        var replyText = $"🔄 *Updated Triage Proposal for `{updatedIncident.IncidentId}`* (requested by <@{verifiedUser}>):\n" +
+                        $"{revisedProposal.Summary}\n\n*Root Cause:* {revisedProposal.RootCause}";
+        await PostReplyAsync(channelId, threadTs, replyText);
+    }
+
+    private async Task PostReplyAsync(string? channelId, string threadTs, string text)
+    {
+        if (!string.IsNullOrWhiteSpace(channelId) && slackProvider != null)
+        {
+            var sdkResp = await slackProvider.PostAsync(new Message
+            {
+                Channel = channelId,
+                ThreadTs = threadTs,
+                Text = text
+            });
+            if (sdkResp is { IsSuccess: true })
+            {
+                return;
+            }
+        }
+
+        await slackClient.Chat.PostMessage(new SlackNet.WebApi.Message
+        {
+            Channel = channelId,
+            ThreadTs = threadTs,
+            Text = text
+        });
     }
 }

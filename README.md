@@ -1,67 +1,91 @@
-# 🤖 Jarvis.Sharp (`jarvis-sharp`)
+# 🤖 Jarvis.Sharp (`Jarvis.Sharp`)
 
 [![CI](https://github.com/ManuelSaleta/jarvis-sharp/actions/workflows/ci.yml/badge.svg)](https://github.com/ManuelSaleta/jarvis-sharp/actions/workflows/ci.yml)
+[![Publish to NuGet](https://github.com/ManuelSaleta/jarvis-sharp/actions/workflows/publish.yaml/badge.svg)](https://github.com/ManuelSaleta/jarvis-sharp/actions/workflows/publish.yaml)
+[![NuGet Version](https://img.shields.io/nuget/v/Jarvis.Sharp.svg?style=flat-square)](https://www.nuget.org/packages/Jarvis.Sharp/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](https://github.com/ManuelSaleta/jarvis-sharp/blob/main/LICENSE)
 [![.NET Compatibility](https://img.shields.io/badge/.NET-%3E%3D%2010.0-512BD4.svg?style=flat-square)](https://dotnet.microsoft.com/)
-[![Container Size](https://img.shields.io/badge/container%20size-48.5%20MB-success?style=flat-square)](https://ghcr.io/manuelsaleta/jarvis-sharp)
 
-**Jarvis.Sharp** is the high-performance, containerized .NET 10 implementation of the Homelab Slack Socket Mode Gateway, reactive alerting coordinator, and autonomous remediation engine.
+**Jarvis.Sharp** is a standards-compliant **Model Context Protocol (MCP) Server**, **Grafana Unified Alerting agentic triage harness**, and **Slack Socket Mode Human-in-the-Loop (HITL) remediation engine** for .NET 10.
 
-It runs inside the Kubernetes cluster (`monitoring` namespace), maintaining zero open inbound router ports via an outbound persistent WebSocket to Slack's Edge API.
+Published under **[ChaoticDreams](https://www.nuget.org/profiles/ChaoticDreams)** via Microsoft / NuGet.org Trusted Publishing (OIDC) and GitHub Packages, built atop [`Simple.Sdk`](https://www.nuget.org/packages/Simple.Sdk/), [`Sync.Sharp`](https://www.nuget.org/packages/Sync.Sharp/), and [`Plex.Core.Http`](https://www.nuget.org/packages/Plex.Core.Http/).
 
 ---
 
 ## 🎯 Architecture
 
 ```mermaid
-flowchart TD
-    subgraph SlackCloud["Slack Edge API"]
-        User["Homelab Admin"]
-        AlertsChannel["#homelab-alerts"]
-        OpsChannel["#homelab-ops"]
-    end
+sequenceDiagram
+    participant Grafana as "Grafana Unified Alerting"
+    participant Harness as "Jarvis Alert Harness (MCP Client)"
+    participant MCP as "Jarvis MCP Server (/mcp)"
+    participant Cluster as "K8s API / Loki / Plex / Media-Sync"
+    participant Slack as "#homelab-alerts (Simple.Sdk + Socket Mode)"
+    participant Admin as "Homelab Admin (USER_WHITELIST)"
 
-    subgraph Cluster["K3s Homelab Cluster"]
-        subgraph JarvisSharp["jarvis-sharp (48.5 MB non-root container)"]
-            SocketMode["SlackNet Socket Mode Listener"]
-            AuthGuard["AuthorizationGuard (Fail-Closed)"]
-            RateLimit["RateLimiter (Sliding Window)"]
-            StateStore["CandidateStateStore (24h TTL)"]
-            K8sDiag["KubernetesDiagnostics (Native k8s SDK)"]
-            MediaDispatcher["MediaSyncDispatcher (HMAC-SHA256)"]
-            PlexService["PlexService (Library Deduplication)"]
-        end
-
-        Grafana["Grafana Unified Alertmanager"]
-        MediaSync["media-sync (Sync.Sharp)"]
-        Plex["Plex Media Server"]
-        Workloads["Cluster Workload Pods"]
-    end
-
-    SocketMode <-->|"Outbound WSS (xapp-...)"| SlackCloud
-    User -->|"/download 1 3" / "/agy status"| SocketMode
-    AlertsChannel -->|"Intercept Firing Alerts"| SocketMode
-    SocketMode --> AuthGuard --> RateLimit
-
-    SocketMode -->|"Pod Logs & Rollout Restarts"| K8sDiag --> Workloads
-    SocketMode -->|"Plex Duplicate Check"| PlexService <--> Plex
-    SocketMode -->|"Dispatch Approved Media"| MediaDispatcher -->|"HMAC-Signed Webhook"| MediaSync
-    Grafana -->|"Webhook Alert"| AlertsChannel
+    Grafana->>Harness: POST /api/v1/alerts/grafana (Bearer Token, Structured JSON)
+    Harness->>MCP: Invoke read-only diagnostic tools (Loki, K8s Pods/Events, Workload Status)
+    MCP->>Cluster: Execute sanitized read-only queries
+    Cluster-->>MCP: Logs, Events, Container States
+    MCP-->>Harness: Structured MCP Tool Results
+    Harness->>Slack: Post root-cause analysis + proposed solutions card (State: PendingApproval)
+    Slack-->>Admin: Wait for admin input (Approve / Reject / @jarvis thread refinement)
+    Admin->>Slack: Click [Approve] (or reply @jarvis in thread)
+    Slack->>Harness: Socket Mode action (AuthorizationGuard + RateLimiter)
+    Harness->>MCP: Invoke approved mutating MCP tool (e.g. restart_deployment)
+    MCP->>Cluster: Execute approved remediation
+    Cluster-->>MCP: Execution outcome
+    MCP-->>Harness: Structured result
+    Harness->>Slack: Update card in-place (Simple.Sdk UpdateAsync) & post thread audit
 ```
 
 ---
 
-## 🛡️ Core Features
+## 🧰 MCP Server Surface (`/mcp` & `--stdio`)
 
-1. **Zero Inbound Attack Surface**: Connects exclusively via Slack Socket Mode (`wss://wss-primary.slack.com`). No ports forwarded on your router.
-2. **Fail-Closed Authorization**: Enforces strict `USER_WHITELIST` check on every incoming command, slash action, or button interaction. Unauthorized users receive ephemeral `⛔` denials.
-3. **Plex Pre-Acquisition Deduplication**: Queries Plex REST API (`/search?query=...`) and local library inventory to skip titles that already exist in your library.
-4. **Cryptographic Inter-Service Security**: Dispatches HMAC-SHA256 signed requests to `media-sync` (`Sync.Sharp`) with constant-time signature verification.
-5. **Reactive Alert Triage**: Intercepts Grafana alerts in `#homelab-alerts`, executes non-destructive pod diagnostics, and renders interactive Block Kit buttons:
-   - `[🔄 Restart Deployment]`: Triggers native Kubernetes rollout restarts.
-   - `[📜 View Full Logs]`: Pulls stdout/stderr directly into the Slack thread.
-   - `[❌ Dismiss]`: Acknowledges and dismisses triage.
-6. **Ultra-Minimal Footprint**: Multi-stage build targeting `mcr.microsoft.com/dotnet/runtime:10.0-noble-chiseled` (non-root UID 1654, **48.5 MB total image size**, under ~35 MB idle RAM).
+`Jarvis.Sharp` exposes both **Streamable HTTP** (`POST/GET /mcp` protected by constant-time Bearer token auth) and **local `stdio`** (`--stdio`) MCP transports:
+
+### Read-Only Diagnostic Tools (`ReadOnly = true`, Autonomous Triage Safe)
+- `query_loki_logs`: Sanitized LogQL range queries against Grafana/Loki.
+- `get_pod_diagnostics`: Pod phase, container restart counts, termination/waiting reasons (`OOMKilled`, `CrashLoopBackOff`), and tail logs.
+- `list_namespace_events`: Recent Kubernetes `Warning`/`Normal` events in allowed homelab namespaces.
+- `get_workload_status`: Replica readiness and rollout conditions for Deployments, StatefulSets, and DaemonSets.
+- `read_slack_thread`: Incident thread history retrieval via `Simple.Sdk` (`IClientProvider<SlackClient>`).
+- `query_plex_library`: Library title deduplication and server health via `Plex.Core.Http` (`IPlexClient`).
+
+### Mutating Operational Tools (`Destructive = true`, Gated by HITL Approval)
+- `restart_deployment`: Kubernetes rollout restart patch on `deployment/<name>`.
+- `trigger_media_sync`: HMAC-SHA256 signed `Sync.Sharp` `JarvisTriggerPayload` dispatch to `media-sync`.
+
+---
+
+## 📦 Installation & Quickstart
+
+### 1. Install via NuGet
+
+```bash
+dotnet add package Jarvis.Sharp
+```
+
+### 2. One-Line Host (`Program.cs`)
+
+```csharp
+using Jarvis.Sharp;
+
+return await JarvisSharpHost.RunAsync(args);
+```
+
+### 3. Dependency Injection (`IServiceCollection`)
+
+```csharp
+using Jarvis.Sharp;
+using Jarvis.Sharp.Extensions;
+
+var builder = JarvisSharpHost.CreateBuilder(args);
+await using var app = builder.Build();
+app.MapJarvisSharpEndpoints();
+await app.RunAsync();
+```
 
 ---
 
@@ -72,48 +96,34 @@ flowchart TD
 | `SLACK_APP_TOKEN` | Slack App-level token (`xapp-...`) with `connections:write` | Required |
 | `SLACK_BOT_TOKEN` | Slack Bot OAuth token (`xoxb-...`) with `chat:write` | Required |
 | `USER_WHITELIST` | Comma-separated list of authorized Slack User IDs | Required (Fail-closed) |
-| `SLACK_ALERTS_CHANNEL` | Slack channel ID for Grafana/Loki alert interception (e.g. `C0CHSUZCF0B`) | Optional |
-| `SLACK_ACTIVITY_CHANNEL` | Dedicated Slack channel ID for routine homelab/media activity (falls back to `SLACK_ALERTS_CHANNEL`) | Optional |
-| `MEDIA_SYNC_WEBHOOK_URL` | In-cluster webhook URL for `media-sync` | `http://media-sync-service.media.svc.cluster.local:5050/api/v1/sync/trigger` |
-| `WEBHOOK_SECRET_TOKEN` | Shared 32-byte secret for HMAC-SHA256 signing | Required |
-| `GRAFANA_URL` | Base URL for Grafana Ingress | `http://promstack-grafana.monitoring.svc.cluster.local` |
+| `SLACK_ALERTS_CHANNEL` | Slack channel ID for `#homelab-alerts` proposal cards & HITL approvals | Optional |
+| `SLACK_ACTIVITY_CHANNEL` | Dedicated Slack channel ID for routine homelab/media activity | Optional |
+| `MEDIA_SYNC_WEBHOOK_URL` | In-cluster webhook URL for `media-sync` (`Sync.Sharp`) | Required |
+| `WEBHOOK_SECRET_TOKEN` | Shared 32-byte secret for HMAC signing, Grafana webhook auth, and fallback `/mcp` auth | Required |
+| `MCP_AUTH_TOKEN` | Optional dedicated Bearer token for `/mcp` (falls back to `WEBHOOK_SECRET_TOKEN`) | Optional |
+| `GRAFANA_WEBHOOK_TOKEN` | Optional dedicated Bearer token for `/api/v1/alerts/grafana` (falls back to `WEBHOOK_SECRET_TOKEN`) | Optional |
+| `GRAFANA_URL` | Base URL for Grafana | `http://promstack-grafana.monitoring.svc.cluster.local:80` |
 | `GRAFANA_TOKEN` | Read-only Grafana Service Account Bearer Token | Optional |
 | `GRAFANA_LOKI_DATASOURCE_UID` | Loki datasource UID in Grafana | `loki` |
-| `PLEX_URL` | Local Plex Media Server endpoint | `http://192.168.1.210:32400` |
+| `PLEX_URL` | Plex Media Server endpoint | Optional |
 | `PLEX_TOKEN` | Plex API authentication token | Optional |
-| `CANDIDATE_STATE_PATH` | Path to candidate batch JSON persistence file | `/state/candidate-state.json` |
-| `HEALTH_PORT` | HTTP port for Kubernetes `/healthz` and `/readyz` probes (`0` to disable) | `8080` |
-| `AGY_BINARY` | Path to Antigravity CLI (`agy`) binary (fallback if `GEMINI_API_KEY` is unset) | `/usr/local/bin/agy` (in container) / `agy` |
-| `AGY_WORKSPACE` | Workspace directory passed to `agy` via `--add-dir` for rules/customizations | `/workspace` (in container) |
-| `GEMINI_API_KEY` | Google Gemini API key for lightweight direct API mode (recommended in K8s) | Optional |
-| `GEMINI_MODEL` | Gemini model ID used when `GEMINI_API_KEY` is configured | `gemini-3.8-flash` |
+| `CANDIDATE_STATE_PATH` | Path to atomic candidate batch JSON store | `/state/candidates.json` |
+| `INCIDENT_STATE_PATH` | Path to atomic HITL incident state JSON store | `/state/incidents.json` |
+| `ALERT_DEDUP_COOLDOWN_SECONDS` | Cooldown window for duplicate firing alert fingerprints | `300` |
+| `HEALTH_PORT` | HTTP port for `/healthz`, `/readyz`, `/mcp`, and `/api/v1/alerts/grafana` | `8080` |
+| `GEMINI_API_KEY` | Google Gemini API key for the multi-step MCP triage harness | Optional |
+| `GEMINI_MODEL` | Primary Gemini model ID (with ordered fallback chain) | `gemini-3.5-flash-lite` |
 
 ---
 
-## 🚀 Building & Testing
+## 🚀 Publishing (Microsoft / NuGet.org Trusted Publishing)
 
-### Local Development (.NET 10 SDK)
+Packages are published keylessly via GitHub Actions without any stored long-lived NuGet API keys:
 
-```bash
-# Build solution
-dotnet build Jarvis.Sharp.slnx
-
-# Run unit test suite (29 tests)
-dotnet test Jarvis.Sharp.slnx
-
-# Run daemon locally
-dotnet run --project src/Jarvis.Sharp/Jarvis.Sharp.csproj
-```
-
-### Docker Multi-Stage Container Build & Compose
-
-```bash
-# Build image (includes agy CLI)
-docker build -t ghcr.io/manuelsaleta/jarvis-sharp:latest .
-
-# Run with Docker Compose (mounts ~/.gemini and workspace customizations)
-docker compose up -d --build
-```
+- **`ci.yml`**: Restores, builds, runs unit & integration tests, verifies `dotnet pack`, and publishes `ghcr.io/manuelsaleta/jarvis-sharp`.
+- **`publish.yaml`**:
+  - **NuGet Trusted Publishing (OIDC)**: Exchanges a short-lived GitHub OIDC token via `NuGet/login@v1` (`Owner: ChaoticDreams`, `Repository: ManuelSaleta/jarvis-sharp`, `Workflow: publish.yaml`, `Environment: dev`) and pushes `.nupkg` + `.snupkg` to [NuGet.org](https://www.nuget.org/packages/Jarvis.Sharp/).
+  - **GitHub Packages**: Simultaneously pushes to [GitHub Packages](https://github.com/ManuelSaleta/jarvis-sharp/pkgs/nuget/Jarvis.Sharp) via `GITHUB_TOKEN`.
 
 ---
 

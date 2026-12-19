@@ -2,9 +2,12 @@ namespace Jarvis.Sharp.Services;
 
 using System.Net.Http.Headers;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Jarvis.Sharp.Security;
 using Jarvis.Sharp.State;
+using Sync.Sharp.Models;
+using Sync.Sharp.Services;
 
 public record DispatchResult(
     bool Dispatched,
@@ -35,32 +38,25 @@ public interface IMediaSyncDispatcher
     Task<string> GetSyncStatusAsync(
         string? webhookUrl = null,
         string? webhookSecret = null,
-        CancellationToken cancellationToken = default) =>
-        Task.FromResult("⚠️ Sync status query is not implemented.");
+        CancellationToken cancellationToken = default);
 
     Task<string> TriggerLibraryOrganizeAsync(
         bool dryRun = true,
         string? webhookUrl = null,
         string? webhookSecret = null,
-        CancellationToken cancellationToken = default) =>
-        Task.FromResult("⚠️ Library organizer trigger is not implemented.");
+        CancellationToken cancellationToken = default);
 }
 
-public class MediaSyncDispatcher : IMediaSyncDispatcher
+public class MediaSyncDispatcher(
+    HttpClient httpClient,
+    CandidateStateStore stateStore,
+    IPlexService plexService) : IMediaSyncDispatcher
 {
-    private readonly HttpClient _httpClient;
-    private readonly CandidateStateStore _stateStore;
-    private readonly IPlexService _plexService;
-
-    public MediaSyncDispatcher(
-        HttpClient httpClient,
-        CandidateStateStore stateStore,
-        IPlexService plexService)
+    private static readonly JsonSerializerOptions TriggerPayloadJsonOptions = new()
     {
-        _httpClient = httpClient;
-        _stateStore = stateStore;
-        _plexService = plexService;
-    }
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
 
     public async Task<DispatchResult> DispatchApprovedCandidatesAsync(
         string? batchId,
@@ -70,25 +66,25 @@ public class MediaSyncDispatcher : IMediaSyncDispatcher
         string? webhookSecret = null,
         CancellationToken cancellationToken = default)
     {
-        var batch = _stateStore.GetBatch(batchId);
+        var batch = stateStore.GetBatch(batchId);
         if (batch == null)
         {
             return new DispatchResult(
                 false,
                 batchId ?? "none",
-                Array.Empty<CandidateItem>(),
-                Array.Empty<CandidateItem>(),
+                [],
+                [],
                 "Candidate batch not found or expired (24h TTL).");
         }
 
-        var selected = _stateStore.ResolveIndices(batch.BatchId, indices);
+        var selected = stateStore.ResolveIndices(batch.BatchId, indices);
         if (selected.Count == 0)
         {
             return new DispatchResult(
                 false,
                 batch.BatchId,
-                Array.Empty<CandidateItem>(),
-                Array.Empty<CandidateItem>(),
+                [],
+                [],
                 "No valid candidates matched the provided indices.");
         }
 
@@ -148,7 +144,9 @@ public class MediaSyncDispatcher : IMediaSyncDispatcher
             text = text[..yearMatch.Index].Trim();
         }
 
-        return new CandidateItem(1, text, year, mediaType);
+        var normalizedCategory = MediaCategoryParser.FromStringOrDefault(mediaType);
+        var canonicalMediaType = normalizedCategory == MediaCategory.Tv ? "TV" : "Movie";
+        return new CandidateItem(1, text, year, canonicalMediaType);
     }
 
     private async Task<DispatchResult> DispatchItemsAsync(
@@ -164,7 +162,7 @@ public class MediaSyncDispatcher : IMediaSyncDispatcher
 
         foreach (var item in selected)
         {
-            var plexCheck = await _plexService.QueryPlexLibraryAsync(item.Title, item.Year, cancellationToken: cancellationToken);
+            var plexCheck = await plexService.QueryPlexLibraryAsync(item.Title, item.Year, cancellationToken: cancellationToken);
             if (plexCheck.Exists)
             {
                 skipped.Add(item);
@@ -193,14 +191,22 @@ public class MediaSyncDispatcher : IMediaSyncDispatcher
             throw new InvalidOperationException("MEDIA_SYNC_WEBHOOK_URL and WEBHOOK_SECRET_TOKEN must be configured.");
         }
 
-        var payload = new
-        {
-            batch_id = batchId,
-            requested_by = requestedBy,
-            items = approved
-        };
+        // Reuse Sync.Sharp canonical JarvisTriggerPayload & JarvisCandidateItem wire contract
+        var triggerItems = approved
+            .Select(item => new JarvisCandidateItem(
+                Title: item.Title,
+                Year: item.Year,
+                Category: MediaCategoryParser.FromStringOrDefault(item.MediaType).ToNormalizedString(),
+                MediaType: item.MediaType))
+            .ToList()
+            .AsReadOnly();
 
-        var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(payload);
+        var payload = new JarvisTriggerPayload(
+            BatchId: batchId,
+            RequestedBy: requestedBy,
+            Items: triggerItems);
+
+        var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(payload, TriggerPayloadJsonOptions);
         var signature = HmacSigner.ComputeSignature(resolvedSecret, jsonBytes);
 
         using var request = new HttpRequestMessage(HttpMethod.Post, resolvedUrl);
@@ -208,7 +214,7 @@ public class MediaSyncDispatcher : IMediaSyncDispatcher
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         request.Headers.Add("X-Signature-SHA256", signature);
 
-        var response = await _httpClient.SendAsync(request, cancellationToken);
+        var response = await httpClient.SendAsync(request, cancellationToken);
         var summary = $"Dispatched {approved.Count} item(s) to media-sync: [{string.Join(", ", approved.Select(a => a.Year.HasValue ? $"{a.Title} ({a.Year})" : a.Title))}].";
         if (skipped.Count > 0)
         {
@@ -231,12 +237,12 @@ public class MediaSyncDispatcher : IMediaSyncDispatcher
     {
         var (baseUri, secret) = ResolveEndpointAndSecret(webhookUrl, webhookSecret);
         var statusUri = new Uri(baseUri, "/api/v1/sync/status");
-        var signature = HmacSigner.ComputeSignature(secret, Array.Empty<byte>());
+        var signature = HmacSigner.ComputeSignature(secret, []);
 
         using var req = new HttpRequestMessage(HttpMethod.Get, statusUri);
         req.Headers.Add("X-Signature-SHA256", signature);
 
-        using var resp = await _httpClient.SendAsync(req, cancellationToken);
+        using var resp = await httpClient.SendAsync(req, cancellationToken);
         var raw = await resp.Content.ReadAsStringAsync(cancellationToken);
         if (!resp.IsSuccessStatusCode)
         {
@@ -263,7 +269,7 @@ public class MediaSyncDispatcher : IMediaSyncDispatcher
         };
         req.Headers.Add("X-Signature-SHA256", signature);
 
-        using var resp = await _httpClient.SendAsync(req, cancellationToken);
+        using var resp = await httpClient.SendAsync(req, cancellationToken);
         var raw = await resp.Content.ReadAsStringAsync(cancellationToken);
         if (!resp.IsSuccessStatusCode)
         {

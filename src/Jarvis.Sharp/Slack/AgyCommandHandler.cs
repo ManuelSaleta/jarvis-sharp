@@ -3,44 +3,29 @@ namespace Jarvis.Sharp.Slack;
 using System.Net.Http.Json;
 using Jarvis.Sharp.Security;
 using Jarvis.Sharp.Services;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using SlackNet;
+using Microsoft.Extensions.Options;
 using SlackNet.Interaction;
 using SlackNet.WebApi;
 
-public class AgyCommandHandler : ISlashCommandHandler
+public class AgyCommandHandler(
+    ILogger<AgyCommandHandler> logger,
+    AuthorizationGuard authGuard,
+    RateLimiter rateLimiter,
+    IAgentBridge agentBridge,
+    string agyCommandName = "/agy",
+    IHttpClientFactory? httpClientFactory = null,
+    HttpClient? httpClient = null,
+    IOptions<SlackContextOptions>? contextOptions = null) : ISlashCommandHandler
 {
-    private readonly ILogger<AgyCommandHandler> _logger;
-    private readonly AuthorizationGuard _authGuard;
-    private readonly RateLimiter _rateLimiter;
-    private readonly IAgentBridge _agentBridge;
-    private readonly IHttpClientFactory? _httpClientFactory;
-    private readonly HttpClient? _httpClient;
-
-    public AgyCommandHandler(
-        ILogger<AgyCommandHandler> logger,
-        AuthorizationGuard authGuard,
-        RateLimiter rateLimiter,
-        IAgentBridge agentBridge,
-        IHttpClientFactory? httpClientFactory = null,
-        HttpClient? httpClient = null)
-    {
-        _logger = logger;
-        _authGuard = authGuard;
-        _rateLimiter = rateLimiter;
-        _agentBridge = agentBridge;
-        _httpClientFactory = httpClientFactory;
-        _httpClient = httpClient;
-    }
-
+    private readonly SlackContextOptions _contextOptions = contextOptions?.Value ?? new SlackContextOptions();
     public async Task<SlashCommandResponse> Handle(SlashCommand command)
     {
         var userId = command.UserId;
         try
         {
-            var verifiedUser = _authGuard.RequireAuthorized(userId);
-            _rateLimiter.Check(verifiedUser);
+            var verifiedUser = authGuard.RequireAuthorized(userId);
+            rateLimiter.Check(verifiedUser);
 
             var prompt = command.Text?.Trim() ?? string.Empty;
             if (string.IsNullOrWhiteSpace(prompt))
@@ -48,20 +33,20 @@ public class AgyCommandHandler : ISlashCommandHandler
                 return new SlashCommandResponse
                 {
                     ResponseType = ResponseType.Ephemeral,
-                    Message = new Message { Text = "⚠️ Please provide a prompt for Antigravity (e.g. `/agy check cluster status`)." }
+                    Message = new Message { Text = $"⚠️ Please provide a prompt for Antigravity (e.g. `{agyCommandName} check cluster status`)." }
                 };
             }
 
             var context = new Dictionary<string, string>
             {
-                ["slack_user"] = verifiedUser,
-                ["channel_id"] = command.ChannelId ?? "direct",
-                ["command"] = "/agy"
+                [_contextOptions.SlackUserKey] = verifiedUser,
+                [_contextOptions.ChannelIdKey] = command.ChannelId ?? _contextOptions.DefaultChannelValue,
+                [_contextOptions.CommandKey] = agyCommandName
             };
 
             if (!string.IsNullOrWhiteSpace(command.ResponseUrl))
             {
-                _logger.LogInformation("🤖 Received /agy command from '{UserId}'; dispatching async reply.", verifiedUser);
+                logger.LogInformation("🤖 Received {Command} command from '{UserId}'; dispatching async reply.", agyCommandName, verifiedUser);
                 var responseUrl = command.ResponseUrl;
                 _ = Task.Run(async () => await DispatchAsyncReply(responseUrl, prompt, context));
 
@@ -72,7 +57,7 @@ public class AgyCommandHandler : ISlashCommandHandler
                 };
             }
 
-            var reply = await _agentBridge.AskAsync(prompt, context);
+            var reply = await agentBridge.AskAsync(prompt, context);
 
             return new SlashCommandResponse
             {
@@ -82,7 +67,7 @@ public class AgyCommandHandler : ISlashCommandHandler
         }
         catch (UnauthorizedAccessException uex)
         {
-            _logger.LogWarning("Unauthorized /agy command attempt from user '{UserId}': {Message}", userId, uex.Message);
+            logger.LogWarning("Unauthorized agyCommandName command attempt from user '{UserId}': {Message}", userId, uex.Message);
             return new SlashCommandResponse
             {
                 ResponseType = ResponseType.Ephemeral,
@@ -91,7 +76,7 @@ public class AgyCommandHandler : ISlashCommandHandler
         }
         catch (RateLimitExceededException rex)
         {
-            _logger.LogWarning("Rate limit exceeded for user '{UserId}': {Message}", userId, rex.Message);
+            logger.LogWarning("Rate limit exceeded for user '{UserId}': {Message}", userId, rex.Message);
             return new SlashCommandResponse
             {
                 ResponseType = ResponseType.Ephemeral,
@@ -100,7 +85,7 @@ public class AgyCommandHandler : ISlashCommandHandler
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Unexpected error processing /agy command from user '{UserId}'", userId);
+            logger.LogError(ex, "Unexpected error processing agyCommandName command from user '{UserId}'", userId);
             return new SlashCommandResponse
             {
                 ResponseType = ResponseType.Ephemeral,
@@ -111,10 +96,10 @@ public class AgyCommandHandler : ISlashCommandHandler
 
     private async Task DispatchAsyncReply(string responseUrl, string prompt, Dictionary<string, string> context)
     {
-        var client = _httpClientFactory?.CreateClient() ?? _httpClient ?? new HttpClient();
+        var client = httpClientFactory?.CreateClient() ?? httpClient ?? new HttpClient();
         try
         {
-            var reply = await _agentBridge.AskAsync(prompt, context);
+            var reply = await agentBridge.AskAsync(prompt, context);
             var payload = new
             {
                 text = reply,
@@ -123,16 +108,16 @@ public class AgyCommandHandler : ISlashCommandHandler
             using var response = await client.PostAsJsonAsync(responseUrl, payload);
             if (!response.IsSuccessStatusCode)
             {
-                _logger.LogWarning("Slack ResponseUrl returned HTTP {StatusCode} for /agy reply.", (int)response.StatusCode);
+                logger.LogWarning("Slack ResponseUrl returned HTTP {StatusCode} for agyCommandName reply.", (int)response.StatusCode);
             }
             else
             {
-                _logger.LogInformation("✅ Posted /agy reply to Slack ResponseUrl.");
+                logger.LogInformation("✅ Posted agyCommandName reply to Slack ResponseUrl.");
             }
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to dispatch async /agy reply to ResponseUrl");
+            logger.LogError(ex, "Failed to dispatch async agyCommandName reply to ResponseUrl");
             try
             {
                 await client.PostAsJsonAsync(responseUrl, new

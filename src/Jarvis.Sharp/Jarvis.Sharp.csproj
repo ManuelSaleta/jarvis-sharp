@@ -1,19 +1,53 @@
-<Project Sdk="Microsoft.NET.Sdk.Worker">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>preview</LangVersion>
     <AssemblyName>jarvis-sharp</AssemblyName>
     <RootNamespace>Jarvis.Sharp</RootNamespace>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+
+    <!-- NuGet Package Metadata (ChaoticDreams) -->
+    <PackageId>Jarvis.Sharp</PackageId>
+    <Version>1.0.0</Version>
+    <Title>Jarvis.Sharp</Title>
+    <Authors>Manuel Saleta</Authors>
+    <Company>ChaoticDreams</Company>
+    <Description>Zero-trust Homelab MCP Server, Grafana Unified Alerting agentic triage harness, and Slack Socket Mode HITL remediation engine for .NET 10.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/ManuelSaleta/jarvis-sharp</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/ManuelSaleta/jarvis-sharp</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>mcp;model-context-protocol;grafana;loki;kubernetes;slack;chatops;hitl;homelab;dotnet;csharp</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+    <None Include="..\..\LICENSE" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="KubernetesClient" Version="21.0.8" />
-    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.11" />
-    <PackageReference Include="Microsoft.Extensions.Http" Version="11.0.0" />
+    <PackageReference Include="ModelContextProtocol" Version="2.5.0" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.5.0" />
     <PackageReference Include="Plex.Core.Http" Version="1.0.0" />
+    <PackageReference Include="Simple.Sdk" Version="1.0.2" />
     <PackageReference Include="SlackNet" Version="0.20.0" />
     <PackageReference Include="SlackNet.Extensions.DependencyInjection" Version="0.20.0" />
+    <PackageReference Include="Sync.Sharp" Version="0.0.4" />
   </ItemGroup>
+
 </Project>
