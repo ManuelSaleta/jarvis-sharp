@@ -20,8 +20,8 @@ COPY tests/ tests/
 RUN dotnet test tests/Jarvis.Sharp.Tests/Jarvis.Sharp.Tests.csproj -c Release --no-restore
 
 # Compile thin runner invoking JarvisSharpHost.RunAsync(args) (matching Sync.Sharp)
-RUN dotnet new console -n JarvisRunner -o JarvisRunner --no-restore && \
-    dotnet add JarvisRunner/JarvisRunner.csproj reference src/Jarvis.Sharp/Jarvis.Sharp.csproj --no-restore && \
+RUN dotnet new console -n JarvisRunner -o JarvisRunner && \
+    dotnet add JarvisRunner/JarvisRunner.csproj reference src/Jarvis.Sharp/Jarvis.Sharp.csproj && \
     printf 'return await Jarvis.Sharp.JarvisSharpHost.RunAsync(args);\n' > JarvisRunner/Program.cs && \
     dotnet publish JarvisRunner/JarvisRunner.csproj -c Release -o /app/publish
 
