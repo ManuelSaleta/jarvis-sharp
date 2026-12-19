@@ -122,7 +122,12 @@ public class AppMentionEventHandler(
         }
 
         var revisedProposal = await triageHarness!.RefineProposalAsync(incident, adminPrompt, threadHistoryText);
-        var updatedIncident = incidentStore!.UpdateProposal(incident.IncidentId, revisedProposal) ?? incident;
+        var updatedIncident = incidentStore!.UpdateProposal(incident.IncidentId, revisedProposal);
+        if (updatedIncident == null)
+        {
+            await PostReplyAsync(channelId, threadTs, $"⚠️ Incident `{incident.IncidentId}` is no longer available or changed state; proposal was not updated.");
+            return;
+        }
 
         if (slackProvider != null &&
             !string.IsNullOrWhiteSpace(updatedIncident.SlackChannelId) &&

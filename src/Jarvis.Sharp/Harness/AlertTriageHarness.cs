@@ -378,6 +378,19 @@ public sealed class AlertTriageHarness : IAlertTriageHarness
         CancellationToken cancellationToken)
     {
         string? podDiagSummary = null;
+        if (!alertContext.IsNamespaceAllowed)
+        {
+            trace.Add($"skipped:namespace '{alertContext.Namespace}' is not in the allowed homelab namespace list.");
+            return new TriageProposal(
+                Summary: $"Grafana reported *{alertContext.AlertTitle}* (`{alertContext.Severity}`) in unsupported namespace `{alertContext.Namespace}`: {alertContext.Summary}",
+                RootCause: $"Namespace `{alertContext.Namespace}` is not in the allowed homelab namespace list; targeted diagnostics and automated remediation were suppressed. Alert description: {alertContext.Description}",
+                Severity: alertContext.Severity,
+                Confidence: "low",
+                DiagnosticTrace: trace.AsReadOnly(),
+                ProposedActions: [],
+                ObserveOnly: true);
+        }
+
         if (!string.IsNullOrWhiteSpace(alertContext.Pod) && readOnlyTools.ContainsKey("get_pod_diagnostics"))
         {
             podDiagSummary = await InvokeMcpToolSafeAsync(
@@ -728,31 +741,15 @@ public sealed class AlertTriageHarness : IAlertTriageHarness
         }
         catch
         {
-            // Graceful fallback when model returns prose instead of strict JSON
-            var defaultActions = new List<ProposedRemediationAction>();
-            if (!string.IsNullOrWhiteSpace(alertContext.Deployment) &&
-                !string.Equals(alertContext.Category, "security", StringComparison.OrdinalIgnoreCase))
-            {
-                defaultActions.Add(new ProposedRemediationAction(
-                    "restart_deployment",
-                    $"Restart deployment/{alertContext.Deployment}",
-                    new Dictionary<string, string>
-                    {
-                        ["namespace"] = alertContext.Namespace,
-                        ["deployment"] = alertContext.Deployment
-                    },
-                    "Rollout restart target workload if degraded state persists.",
-                    "medium"));
-            }
-
+            // Safe fallback when model returns prose or malformed JSON: never synthesize a mutating restart proposal
             return new TriageProposal(
                 Summary: rawModelText.Trim(),
                 RootCause: alertContext.Description,
                 Severity: alertContext.Severity,
-                Confidence: "medium",
+                Confidence: "low",
                 DiagnosticTrace: diagnosticTrace,
-                ProposedActions: defaultActions.AsReadOnly(),
-                ObserveOnly: defaultActions.Count == 0);
+                ProposedActions: [],
+                ObserveOnly: true);
         }
     }
 

@@ -106,6 +106,7 @@ public static class BlockKitBuilder
 
         var headerPrefix = record.Status switch
         {
+            IncidentStatus.Executed when record.ProposedActions.Count == 0 => "ℹ️ Observed",
             IncidentStatus.Executed => "✅ Remediated",
             IncidentStatus.Failed => "❌ Remediation Failed",
             IncidentStatus.Rejected => "🔕 Dismissed",

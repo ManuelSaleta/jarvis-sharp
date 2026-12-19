@@ -110,13 +110,24 @@ public sealed class GrafanaAlertCoordinator(
             var effectiveStatus = !string.IsNullOrWhiteSpace(alert.Status) ? alert.Status : payload.Status;
             var ctx = GrafanaAlertContextExtractor.Extract(alert, payload);
 
-            if (string.Equals(effectiveStatus, "resolved", StringComparison.OrdinalIgnoreCase))
+            try
             {
-                await HandleResolvedAlertAsync(ctx, cancellationToken);
+                if (string.Equals(effectiveStatus, "resolved", StringComparison.OrdinalIgnoreCase))
+                {
+                    await HandleResolvedAlertAsync(ctx, cancellationToken);
+                }
+                else
+                {
+                    await HandleFiringAlertAsync(ctx, alert, cancellationToken);
+                }
             }
-            else
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                await HandleFiringAlertAsync(ctx, alert, cancellationToken);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Failed to process Grafana alert '{Title}' (fingerprint={Fingerprint}).", ctx.AlertTitle, ctx.Fingerprint);
             }
         }
     }
@@ -167,7 +178,16 @@ public sealed class GrafanaAlertCoordinator(
         logger.LogInformation("🚨 Triaging Grafana alert '{Title}' (fingerprint={Fingerprint}, ns={Namespace}, deploy={Deployment}, pod={Pod})...",
             ctx.AlertTitle, ctx.Fingerprint, ctx.Namespace, ctx.Deployment, ctx.Pod);
 
-        var proposal = await triageHarness.AnalyzeAlertAsync(ctx, rawAlert, cancellationToken);
+        TriageProposal proposal;
+        try
+        {
+            proposal = await triageHarness.AnalyzeAlertAsync(ctx, rawAlert, cancellationToken);
+        }
+        catch
+        {
+            queue.ClearFingerprintCooldown(ctx.Fingerprint);
+            throw;
+        }
         var record = incidentStore.SaveProposal(
             fingerprint: ctx.Fingerprint,
             alertTitle: ctx.AlertTitle,

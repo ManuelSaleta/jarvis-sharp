@@ -236,7 +236,7 @@ public class RemediationActionHandler(
                 {
                     mcpArgs[kvp.Key] = kvp.Value;
                 }
-                if (approvedAction.ToolName == "trigger_media_sync" && !mcpArgs.ContainsKey("requestedBy"))
+                if (approvedAction.ToolName == "trigger_media_sync")
                 {
                     mcpArgs["requestedBy"] = $"slack:{verifiedUser}";
                 }

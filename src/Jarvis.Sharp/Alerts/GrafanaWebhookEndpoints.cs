@@ -22,8 +22,9 @@ public static class GrafanaWebhookEndpoints
             GrafanaAlertIngestionQueue queue,
             CancellationToken cancellationToken) =>
         {
-            var expectedSecret = (Environment.GetEnvironmentVariable("GRAFANA_WEBHOOK_TOKEN")
-                                  ?? Environment.GetEnvironmentVariable("WEBHOOK_SECRET_TOKEN"))?.Trim();
+            var dedicatedToken = Environment.GetEnvironmentVariable("GRAFANA_WEBHOOK_TOKEN")?.Trim();
+            var sharedToken = Environment.GetEnvironmentVariable("WEBHOOK_SECRET_TOKEN")?.Trim();
+            var expectedSecret = !string.IsNullOrWhiteSpace(dedicatedToken) ? dedicatedToken : sharedToken;
 
             if (string.IsNullOrWhiteSpace(expectedSecret))
             {
@@ -58,6 +59,16 @@ public static class GrafanaWebhookEndpoints
             if (payload == null)
             {
                 return Results.BadRequest(new { error = "Empty Grafana webhook payload." });
+            }
+
+            if (payload.Alerts == null)
+            {
+                return Results.BadRequest(new { error = "Grafana webhook 'alerts' field must not be null." });
+            }
+
+            if (payload.Alerts.Any(a => a == null || a.Labels == null || a.Annotations == null))
+            {
+                return Results.BadRequest(new { error = "Grafana webhook contains a null alert item or null labels/annotations map." });
             }
 
             await queue.EnqueueAsync(payload, cancellationToken);

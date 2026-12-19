@@ -7,7 +7,7 @@ using Jarvis.Sharp.Security;
 public sealed class GrafanaWebhookPayload
 {
     public string? Receiver { get; set; }
-    public string Status { get; set; } = "firing";
+    public string? Status { get; set; }
     public int OrgId { get; set; } = 1;
     public List<GrafanaAlertItem> Alerts { get; set; } = [];
     public Dictionary<string, string>? GroupLabels { get; set; }
@@ -22,7 +22,7 @@ public sealed class GrafanaWebhookPayload
 
 public sealed class GrafanaAlertItem
 {
-    public string Status { get; set; } = "firing";
+    public string? Status { get; set; }
     public Dictionary<string, string> Labels { get; set; } = [with(StringComparer.OrdinalIgnoreCase)];
     public Dictionary<string, string> Annotations { get; set; } = [with(StringComparer.OrdinalIgnoreCase)];
     public DateTimeOffset? StartsAt { get; set; }
@@ -47,7 +47,8 @@ public sealed record ExtractedAlertContext(
     string Summary,
     string Description,
     string? DashboardUrl,
-    string? PanelUrl
+    string? PanelUrl,
+    bool IsNamespaceAllowed = true
 );
 
 public static partial class GrafanaAlertContextExtractor
@@ -103,9 +104,8 @@ public static partial class GrafanaAlertContextExtractor
         var category = (GetLabel("category") ?? "general").ToLowerInvariant();
 
         var rawNs = GetLabel("namespace", "exported_namespace");
-        var ns = !string.IsNullOrWhiteSpace(rawNs) && InputSanitizer.DefaultAllowedNamespaces.Contains(rawNs)
-            ? rawNs
-            : "monitoring";
+        var isNamespaceAllowed = string.IsNullOrWhiteSpace(rawNs) || InputSanitizer.DefaultAllowedNamespaces.Contains(rawNs);
+        var ns = !string.IsNullOrWhiteSpace(rawNs) ? rawNs : "monitoring";
 
         var container = GetLabel("container", "app");
         var pod = GetLabel("pod", "pod_name") ?? string.Empty;
@@ -147,6 +147,7 @@ public static partial class GrafanaAlertContextExtractor
             Summary: summary,
             Description: description,
             DashboardUrl: string.IsNullOrWhiteSpace(alert.DashboardUrl) ? null : alert.DashboardUrl.Trim(),
-            PanelUrl: string.IsNullOrWhiteSpace(alert.PanelUrl) ? null : alert.PanelUrl.Trim());
+            PanelUrl: string.IsNullOrWhiteSpace(alert.PanelUrl) ? null : alert.PanelUrl.Trim(),
+            IsNamespaceAllowed: isNamespaceAllowed);
     }
 }

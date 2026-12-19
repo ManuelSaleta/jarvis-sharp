@@ -89,10 +89,10 @@ public class KubernetesDiagnostics(IKubernetes k8sClient) : IKubernetesDiagnosti
 
             var totalRestarts = 0;
             var stateBuilder = new StringBuilder();
-            if (podObj.Status?.ContainerStatuses != null)
+            var allStatuses = (podObj.Status?.InitContainerStatuses ?? [])
+                .Concat(podObj.Status?.ContainerStatuses ?? []);
+            foreach (var cs in allStatuses)
             {
-                foreach (var cs in podObj.Status.ContainerStatuses)
-                {
                     totalRestarts += cs.RestartCount;
                     var stateDesc = cs.State?.Waiting != null
                         ? $"Waiting({cs.State.Waiting.Reason})"
@@ -109,7 +109,6 @@ public class KubernetesDiagnostics(IKubernetes k8sClient) : IKubernetesDiagnosti
 
                     if (stateBuilder.Length > 0) stateBuilder.Append("; ");
                     stateBuilder.Append($"{cs.Name}: {stateDesc} (restarts={cs.RestartCount}, ready={cs.Ready})");
-                }
             }
 
             string logs;
@@ -168,11 +167,13 @@ public class KubernetesDiagnostics(IKubernetes k8sClient) : IKubernetesDiagnosti
                             (e.InvolvedObject?.Name?.Contains(cleanObj, StringComparison.OrdinalIgnoreCase) ?? false))
                 .Select(e =>
                 {
-                    DateTimeOffset? ts = e.LastTimestamp.HasValue
-                        ? new DateTimeOffset(DateTime.SpecifyKind(e.LastTimestamp.Value, DateTimeKind.Utc))
-                        : e.EventTime.HasValue
-                            ? new DateTimeOffset(DateTime.SpecifyKind(e.EventTime.Value, DateTimeKind.Utc))
-                            : null;
+                    DateTimeOffset? ts = e.Series?.LastObservedTime.HasValue == true
+                        ? new DateTimeOffset(DateTime.SpecifyKind(e.Series.LastObservedTime.Value, DateTimeKind.Utc))
+                        : e.LastTimestamp.HasValue
+                            ? new DateTimeOffset(DateTime.SpecifyKind(e.LastTimestamp.Value, DateTimeKind.Utc))
+                            : e.EventTime.HasValue
+                                ? new DateTimeOffset(DateTime.SpecifyKind(e.EventTime.Value, DateTimeKind.Utc))
+                                : null;
                     var objRef = $"{e.InvolvedObject?.Kind}/{e.InvolvedObject?.Name}";
                     return new KubernetesEventEntry(
                         e.Type ?? "Normal",
