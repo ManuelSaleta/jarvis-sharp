@@ -6,7 +6,7 @@ public class AuthorizationGuard
 
     public AuthorizationGuard(string? commaSeparatedWhitelist = null)
     {
-        _allowedUsers = new HashSet<string>(StringComparer.Ordinal);
+        _allowedUsers = [with(StringComparer.Ordinal)];
         var raw = commaSeparatedWhitelist ?? Environment.GetEnvironmentVariable("USER_WHITELIST");
         if (!string.IsNullOrWhiteSpace(raw))
         {

@@ -1,6 +1,7 @@
 namespace Jarvis.Sharp.Tests;
 
 using System.Text;
+using FluentAssertions;
 using Jarvis.Sharp.Security;
 using Jarvis.Sharp.Services;
 using Jarvis.Sharp.State;
@@ -14,18 +15,19 @@ public class SecurityAndSanitizerTests
     public void AuthorizationGuard_ShouldFailClosed_WhenWhitelistEmpty()
     {
         var guard = new AuthorizationGuard(string.Empty);
-        Assert.False(guard.IsAuthorized("U12345"));
-        Assert.Throws<UnauthorizedAccessException>(() => guard.RequireAuthorized("U12345"));
+        guard.IsAuthorized("U12345").Should().BeFalse();
+        var act = () => guard.RequireAuthorized("U12345");
+        act.Should().Throw<UnauthorizedAccessException>();
     }
 
     [Fact]
     public void AuthorizationGuard_ShouldAllowWhitelistedUser()
     {
         var guard = new AuthorizationGuard("U_MANNY, U_ADMIN");
-        Assert.True(guard.IsAuthorized("U_MANNY"));
-        Assert.True(guard.IsAuthorized("U_ADMIN"));
-        Assert.False(guard.IsAuthorized("U_INTRUDER"));
-        Assert.Equal("U_MANNY", guard.RequireAuthorized("U_MANNY"));
+        guard.IsAuthorized("U_MANNY").Should().BeTrue();
+        guard.IsAuthorized("U_ADMIN").Should().BeTrue();
+        guard.IsAuthorized("U_INTRUDER").Should().BeFalse();
+        guard.RequireAuthorized("U_MANNY").Should().Be("U_MANNY");
     }
 
     [Fact]
@@ -35,10 +37,10 @@ public class SecurityAndSanitizerTests
         var payload = Encoding.UTF8.GetBytes("{\"batch_id\":\"batch-1\",\"items\":[]}");
 
         var signature = HmacSigner.ComputeSignature(secret, payload);
-        Assert.StartsWith("sha256=", signature);
-        Assert.True(HmacSigner.VerifySignature(secret, payload, signature));
-        Assert.False(HmacSigner.VerifySignature("wrong-secret", payload, signature));
-        Assert.False(HmacSigner.VerifySignature(secret, payload, "sha256=invalid"));
+        signature.Should().StartWith("sha256=");
+        HmacSigner.VerifySignature(secret, payload, signature).Should().BeTrue();
+        HmacSigner.VerifySignature("wrong-secret", payload, signature).Should().BeFalse();
+        HmacSigner.VerifySignature(secret, payload, "sha256=invalid").Should().BeFalse();
     }
 
     [Fact]
@@ -51,7 +53,8 @@ public class SecurityAndSanitizerTests
         limiter.Check("U_TEST", now.AddSeconds(1));
         limiter.Check("U_TEST", now.AddSeconds(2));
 
-        Assert.Throws<RateLimitExceededException>(() => limiter.Check("U_TEST", now.AddSeconds(3)));
+        var act = () => limiter.Check("U_TEST", now.AddSeconds(3));
+        act.Should().Throw<RateLimitExceededException>();
 
         // After window expires, should allow again
         limiter.Check("U_TEST", now.AddSeconds(65));
@@ -60,34 +63,49 @@ public class SecurityAndSanitizerTests
     [Fact]
     public void InputSanitizer_ShouldValidateK8sIdentifiersAndNamespaces()
     {
-        Assert.Equal("valid-pod-1", InputSanitizer.ValidateK8sIdentifier("valid-pod-1"));
-        Assert.Throws<ArgumentException>(() => InputSanitizer.ValidateK8sIdentifier("invalid_pod!"));
-        Assert.Throws<ArgumentException>(() => InputSanitizer.ValidateK8sIdentifier("pod; rm -rf /"));
+        InputSanitizer.ValidateK8sIdentifier("valid-pod-1").Should().Be("valid-pod-1");
+        Action invalidPod = () => InputSanitizer.ValidateK8sIdentifier("invalid_pod!");
+        invalidPod.Should().Throw<ArgumentException>();
 
-        Assert.Equal("monitoring", InputSanitizer.ValidateNamespace("monitoring"));
-        Assert.Equal("media", InputSanitizer.ValidateNamespace("media"));
-        Assert.Throws<ArgumentException>(() => InputSanitizer.ValidateNamespace("unauthorized-ns"));
+        Action injectionPod = () => InputSanitizer.ValidateK8sIdentifier("pod; rm -rf /");
+        injectionPod.Should().Throw<ArgumentException>();
+
+        InputSanitizer.ValidateNamespace("monitoring").Should().Be("monitoring");
+        InputSanitizer.ValidateNamespace("media").Should().Be("media");
+        Action unauthorizedNs = () => InputSanitizer.ValidateNamespace("unauthorized-ns");
+        unauthorizedNs.Should().Throw<ArgumentException>();
     }
 
     [Fact]
     public void InputSanitizer_ShouldValidateHomelabNodeIps()
     {
-        Assert.Equal("192.168.1.200", InputSanitizer.ValidateNodeIp("192.168.1.200"));
-        Assert.Equal("192.168.1.210", InputSanitizer.ValidateNodeIp("192.168.1.210"));
-        Assert.Throws<ArgumentException>(() => InputSanitizer.ValidateNodeIp("10.0.0.1"));
-        Assert.Throws<ArgumentException>(() => InputSanitizer.ValidateNodeIp("192.168.1.999"));
+        InputSanitizer.ValidateNodeIp("192.168.1.200").Should().Be("192.168.1.200");
+        InputSanitizer.ValidateNodeIp("192.168.1.210").Should().Be("192.168.1.210");
+
+        Action nonLanIp = () => InputSanitizer.ValidateNodeIp("10.0.0.1");
+        nonLanIp.Should().Throw<ArgumentException>();
+
+        Action invalidOctet = () => InputSanitizer.ValidateNodeIp("192.168.1.999");
+        invalidOctet.Should().Throw<ArgumentException>();
     }
 
     [Fact]
     public void InputSanitizer_ShouldValidateLogQlQueries()
     {
         var valid = "{namespace=\"monitoring\"} |= \"error\"";
-        Assert.Equal(valid, InputSanitizer.ValidateLogQlQuery(valid));
+        InputSanitizer.ValidateLogQlQuery(valid).Should().Be(valid);
 
-        Assert.Throws<ArgumentException>(() => InputSanitizer.ValidateLogQlQuery(""));
-        Assert.Throws<ArgumentException>(() => InputSanitizer.ValidateLogQlQuery("no stream selector here"));
-        Assert.Throws<ArgumentException>(() => InputSanitizer.ValidateLogQlQuery("{app=\"test\"}\nrm -rf /"));
-        Assert.Throws<ArgumentException>(() => InputSanitizer.ValidateLogQlQuery("{app=\"test\"}", maxLength: 5));
+        Action emptyQuery = () => InputSanitizer.ValidateLogQlQuery("");
+        emptyQuery.Should().Throw<ArgumentException>();
+
+        Action missingSelector = () => InputSanitizer.ValidateLogQlQuery("no stream selector here");
+        missingSelector.Should().Throw<ArgumentException>();
+
+        Action newlineInjection = () => InputSanitizer.ValidateLogQlQuery("{app=\"test\"}\nrm -rf /");
+        newlineInjection.Should().Throw<ArgumentException>();
+
+        Action overLength = () => InputSanitizer.ValidateLogQlQuery("{app=\"test\"}", maxLength: 5);
+        overLength.Should().Throw<ArgumentException>();
     }
 }
 
@@ -97,13 +115,13 @@ public class StateAndCommandTests
     public void CommandParser_ShouldExtractIndices()
     {
         var indices = CommandParser.ParseDownloadCommand("/download 1 3 6 10");
-        Assert.Equal(new[] { 1, 3, 6, 10 }, indices);
+        indices.Should().Equal(1, 3, 6, 10);
 
         var commaIndices = CommandParser.ParseDownloadCommand("/download 2, 4, 8");
-        Assert.Equal(new[] { 2, 4, 8 }, commaIndices);
+        commaIndices.Should().Equal(2, 4, 8);
 
-        Assert.Empty(CommandParser.ParseDownloadCommand("no numbers here"));
-        Assert.Empty(CommandParser.ParseDownloadCommand(null));
+        CommandParser.ParseDownloadCommand("no numbers here").Should().BeEmpty();
+        CommandParser.ParseDownloadCommand(null).Should().BeEmpty();
     }
 
     [Fact]
@@ -121,23 +139,23 @@ public class StateAndCommandTests
         store.SaveBatch("batch-alpha", items, now);
 
         var batch = store.GetBatch("batch-alpha", now);
-        Assert.NotNull(batch);
-        Assert.Equal(3, batch.Items.Count);
+        batch.Should().NotBeNull();
+        batch!.Items.Should().HaveCount(3);
 
-        var resolved = store.ResolveIndices("batch-alpha", new[] { 1, 3 }, now);
-        Assert.Equal(2, resolved.Count);
-        Assert.Equal("Severance", resolved[0].Title);
-        Assert.Equal("Evil Dead Burn", resolved[1].Title);
+        var resolved = store.ResolveIndices("batch-alpha", [1, 3], now);
+        resolved.Should().HaveCount(2);
+        resolved[0].Title.Should().Be("Severance");
+        resolved[1].Title.Should().Be("Evil Dead Burn");
 
         // After TTL expired
         var expiredBatch = store.GetBatch("batch-alpha", now.AddMinutes(15));
-        Assert.Null(expiredBatch);
+        expiredBatch.Should().BeNull();
     }
 
     [Fact]
     public void SlackNet_DIConfigurationCheck()
     {
-        var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+        var services = new ServiceCollection();
         services.AddLogging();
         services.AddHttpClient();
         services.AddSlackNet(c =>
@@ -165,9 +183,9 @@ public class StateAndCommandTests
 
         var provider = services.BuildServiceProvider();
         var socketClient = provider.GetService<SlackNet.ISlackSocketModeClient>();
-        Assert.NotNull(socketClient);
-        Assert.NotNull(provider.GetRequiredService<IAgentBridge>());
-        Assert.NotNull(provider.GetRequiredService<Jarvis.Sharp.Slack.AgyCommandHandler>());
+        socketClient.Should().NotBeNull();
+        provider.GetRequiredService<IAgentBridge>().Should().NotBeNull();
+        provider.GetRequiredService<Jarvis.Sharp.Slack.AgyCommandHandler>().Should().NotBeNull();
     }
 
     [Fact]
@@ -175,20 +193,20 @@ public class StateAndCommandTests
     {
         var alert1 = "[FIRING:1] K3s Pod CrashLooping (namespace=media deployment=vpn-media-sync pod=vpn-media-sync-6d7c8f9b-abc12)";
         var (ns1, deploy1, pod1) = Jarvis.Sharp.Slack.AlertMessageEventHandler.ExtractAlertTargets(alert1);
-        Assert.Equal("media", ns1);
-        Assert.Equal("vpn-media-sync", deploy1);
-        Assert.Equal("vpn-media-sync-6d7c8f9b-abc12", pod1);
+        ns1.Should().Be("media");
+        deploy1.Should().Be("vpn-media-sync");
+        pod1.Should().Be("vpn-media-sync-6d7c8f9b-abc12");
 
         var alert2 = "[FIRING:1] Container OOMKilled pod: jellyfin-server-5d6e7f8a-xyz09";
         var (ns2, deploy2, pod2) = Jarvis.Sharp.Slack.AlertMessageEventHandler.ExtractAlertTargets(alert2);
-        Assert.Equal("media", ns2);
-        Assert.Equal("jellyfin-server", deploy2);
-        Assert.Equal("jellyfin-server-5d6e7f8a-xyz09", pod2);
+        ns2.Should().Be("media");
+        deploy2.Should().Be("jellyfin-server");
+        pod2.Should().Be("jellyfin-server-5d6e7f8a-xyz09");
 
         var alert3 = "Generic alert without metadata";
-        var (ns3, deploy3, pod3) = Jarvis.Sharp.Slack.AlertMessageEventHandler.ExtractAlertTargets(alert3);
-        Assert.Equal("media", ns3);
-        Assert.Equal("vpn-media-sync-0", pod3);
+        var (ns3, _, pod3) = Jarvis.Sharp.Slack.AlertMessageEventHandler.ExtractAlertTargets(alert3);
+        ns3.Should().Be("media");
+        pod3.Should().Be("vpn-media-sync-0");
     }
 
     [Fact]
@@ -212,8 +230,8 @@ public class StateAndCommandTests
         };
 
         var response = await handler.Handle(command);
-        Assert.Equal(SlackNet.Interaction.ResponseType.Ephemeral, response.ResponseType);
-        Assert.Contains("⛔", response.Message.Text);
+        response.ResponseType.Should().Be(SlackNet.Interaction.ResponseType.Ephemeral);
+        response.Message.Text.Should().Contain("⛔");
     }
 
     [Fact]
@@ -237,8 +255,8 @@ public class StateAndCommandTests
         };
 
         var response = await handler.Handle(command);
-        Assert.Equal(SlackNet.Interaction.ResponseType.Ephemeral, response.ResponseType);
-        Assert.Contains("Please specify candidate item numbers", response.Message.Text);
+        response.ResponseType.Should().Be(SlackNet.Interaction.ResponseType.Ephemeral);
+        response.Message.Text.Should().Contain("Please specify candidate item numbers");
     }
 
     [Fact]
@@ -247,8 +265,8 @@ public class StateAndCommandTests
         var guard = new AuthorizationGuard("U_AUTHORIZED");
         var limiter = new RateLimiter();
         var k8sMock = new KubernetesDiagnostics(new k8s.Kubernetes(new k8s.KubernetesClientConfiguration { Host = "http://localhost:8080" }));
-        var bridge = new Jarvis.Sharp.Services.AgentBridge(
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<Jarvis.Sharp.Services.AgentBridge>.Instance,
+        var bridge = new AgentBridge(
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<AgentBridge>.Instance,
             k8sMock);
         var handler = new Jarvis.Sharp.Slack.AgyCommandHandler(
             Microsoft.Extensions.Logging.Abstractions.NullLogger<Jarvis.Sharp.Slack.AgyCommandHandler>.Instance,
@@ -263,8 +281,8 @@ public class StateAndCommandTests
         };
 
         var response = await handler.Handle(command);
-        Assert.Equal(SlackNet.Interaction.ResponseType.Ephemeral, response.ResponseType);
-        Assert.Contains("⛔", response.Message.Text);
+        response.ResponseType.Should().Be(SlackNet.Interaction.ResponseType.Ephemeral);
+        response.Message.Text.Should().Contain("⛔");
     }
 
     [Fact]
@@ -291,12 +309,12 @@ public class StateAndCommandTests
             plexToken: "test-token",
             existingInventoryPath: Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json"));
 
-        Assert.True(result.Exists);
-        Assert.Equal("The Matrix: Reloaded", result.Title);
-        Assert.Equal(2003, result.Year);
-        Assert.Equal("Plex REST API", result.Source);
-        Assert.Equal("http://plex.local:32400/search?query=the%20matrix%20reloaded", handler.LastRequestUri?.AbsoluteUri);
-        Assert.Equal("test-token", handler.LastToken);
+        result.Exists.Should().BeTrue();
+        result.Title.Should().Be("The Matrix: Reloaded");
+        result.Year.Should().Be(2003);
+        result.Source.Should().Be("Plex REST API");
+        handler.LastRequestUri?.AbsoluteUri.Should().Be("http://plex.local:32400/search?query=the%20matrix%20reloaded");
+        handler.LastToken.Should().Be("test-token");
     }
 
     [Fact]
@@ -326,10 +344,10 @@ public class StateAndCommandTests
                 plexToken: "test-token",
                 existingInventoryPath: tempFile);
 
-            Assert.True(hit.Exists);
-            Assert.Equal("Dune", hit.Title);
-            Assert.Equal(2021, hit.Year);
-            Assert.Equal("Local Inventory File", hit.Source);
+            hit.Exists.Should().BeTrue();
+            hit.Title.Should().Be("Dune");
+            hit.Year.Should().Be(2021);
+            hit.Source.Should().Be("Local Inventory File");
 
             var miss = await service.QueryPlexLibraryAsync(
                 "Dune",
@@ -338,8 +356,8 @@ public class StateAndCommandTests
                 plexToken: "test-token",
                 existingInventoryPath: tempFile);
 
-            Assert.False(miss.Exists);
-            Assert.Equal("None", miss.Source);
+            miss.Exists.Should().BeFalse();
+            miss.Source.Should().Be("None");
         }
         finally
         {
@@ -347,27 +365,18 @@ public class StateAndCommandTests
         }
     }
 
-    private sealed class MockPlexHttpHandler : HttpMessageHandler
+    private sealed class MockPlexHttpHandler(string payload, System.Net.HttpStatusCode statusCode = System.Net.HttpStatusCode.OK) : HttpMessageHandler
     {
-        private readonly string _payload;
-        private readonly System.Net.HttpStatusCode _statusCode;
-
         public Uri? LastRequestUri { get; private set; }
         public string? LastToken { get; private set; }
-
-        public MockPlexHttpHandler(string payload, System.Net.HttpStatusCode statusCode = System.Net.HttpStatusCode.OK)
-        {
-            _payload = payload;
-            _statusCode = statusCode;
-        }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             LastRequestUri = request.RequestUri;
             LastToken = request.Headers.TryGetValues("X-Plex-Token", out var vals) ? vals.FirstOrDefault() : null;
-            var response = new HttpResponseMessage(_statusCode)
+            var response = new HttpResponseMessage(statusCode)
             {
-                Content = new StringContent(_payload, System.Text.Encoding.UTF8, "application/json")
+                Content = new StringContent(payload, Encoding.UTF8, "application/json")
             };
             return Task.FromResult(response);
         }
@@ -377,7 +386,7 @@ public class StateAndCommandTests
     public async Task MediaSyncDispatcher_ShouldSendHmacSignature_AndOmitRawWebhookSecret()
     {
         var store = new CandidateStateStore();
-        store.SaveBatch("batch-hmac", new[] { new CandidateItem(1, "Dune: Part Two", 2024, "Movie") });
+        store.SaveBatch("batch-hmac", [new CandidateItem(1, "Dune: Part Two", 2024, "Movie")]);
 
         var httpHandler = new CaptureRequestHttpHandler();
         using var httpClient = new HttpClient(httpHandler);
@@ -386,17 +395,17 @@ public class StateAndCommandTests
         var secret = "test-webhook-secret-32-bytes-long";
         var result = await dispatcher.DispatchApprovedCandidatesAsync(
             "batch-hmac",
-            new[] { 1 },
+            [1],
             "U_ADMIN",
             webhookUrl: "http://media-sync.local/api/v1/sync/trigger",
             webhookSecret: secret);
 
-        Assert.True(result.Dispatched);
-        Assert.NotNull(httpHandler.LastRequest);
-        Assert.False(httpHandler.LastRequest!.Headers.Contains("X-Webhook-Secret"));
-        Assert.True(httpHandler.LastRequest.Headers.TryGetValues("X-Signature-SHA256", out var sigValues));
-        var signature = Assert.Single(sigValues);
-        Assert.True(HmacSigner.VerifySignature(secret, httpHandler.LastBody!, signature));
+        result.Dispatched.Should().BeTrue();
+        httpHandler.LastRequest.Should().NotBeNull();
+        httpHandler.LastRequest!.Headers.Contains("X-Webhook-Secret").Should().BeFalse();
+        httpHandler.LastRequest.Headers.TryGetValues("X-Signature-SHA256", out var sigValues).Should().BeTrue();
+        var signature = sigValues!.Should().ContainSingle().Subject;
+        HmacSigner.VerifySignature(secret, httpHandler.LastBody!, signature).Should().BeTrue();
     }
 
     [Fact]
@@ -410,9 +419,9 @@ public class StateAndCommandTests
         {
             var logger = new RecordingLogger<CandidateStateStore>();
             var store = new CandidateStateStore(stateFilePath: invalidStatePath, logger: logger);
-            store.SaveBatch("batch-err", new[] { new CandidateItem(1, "Test", 2025, "Movie") });
+            store.SaveBatch("batch-err", [new CandidateItem(1, "Test", 2025, "Movie")]);
 
-            Assert.Contains(logger.Entries, e =>
+            logger.Entries.Should().Contain(e =>
                 e.Level == Microsoft.Extensions.Logging.LogLevel.Warning &&
                 e.Message.Contains("Failed to persist candidate state", StringComparison.Ordinal));
         }
@@ -426,12 +435,14 @@ public class StateAndCommandTests
     public void Program_ValidateRequiredEnvironment_ShouldReportMissingVariables()
     {
         var allMissing = Program.ValidateRequiredEnvironment(_ => null);
-        Assert.Equal(5, allMissing.Count);
-        Assert.Contains("SLACK_APP_TOKEN", allMissing);
-        Assert.Contains("SLACK_BOT_TOKEN", allMissing);
-        Assert.Contains("USER_WHITELIST", allMissing);
-        Assert.Contains("WEBHOOK_SECRET_TOKEN", allMissing);
-        Assert.Contains("MEDIA_SYNC_WEBHOOK_URL", allMissing);
+        allMissing.Should().HaveCount(5);
+        allMissing.Should().Contain([
+            "SLACK_APP_TOKEN",
+            "SLACK_BOT_TOKEN",
+            "USER_WHITELIST",
+            "WEBHOOK_SECRET_TOKEN",
+            "MEDIA_SYNC_WEBHOOK_URL"
+        ]);
 
         var env = new Dictionary<string, string>
         {
@@ -442,7 +453,7 @@ public class StateAndCommandTests
             ["MEDIA_SYNC_WEBHOOK_URL"] = "http://localhost:5050/trigger"
         };
         var noneMissing = Program.ValidateRequiredEnvironment(k => env.GetValueOrDefault(k));
-        Assert.Empty(noneMissing);
+        noneMissing.Should().BeEmpty();
     }
 
     [Fact]
@@ -466,17 +477,17 @@ public class StateAndCommandTests
         using var client = new HttpClient { BaseAddress = new Uri($"http://localhost:{port}") };
 
         var healthResp = await client.GetAsync("/healthz");
-        Assert.Equal(System.Net.HttpStatusCode.OK, healthResp.StatusCode);
+        healthResp.StatusCode.Should().Be(System.Net.HttpStatusCode.OK);
 
         var notReadyResp = await client.GetAsync("/readyz");
-        Assert.Equal(System.Net.HttpStatusCode.ServiceUnavailable, notReadyResp.StatusCode);
+        notReadyResp.StatusCode.Should().Be(System.Net.HttpStatusCode.ServiceUnavailable);
 
         ready = true;
         var readyResp = await client.GetAsync("/readyz");
-        Assert.Equal(System.Net.HttpStatusCode.OK, readyResp.StatusCode);
+        readyResp.StatusCode.Should().Be(System.Net.HttpStatusCode.OK);
 
         var notFoundResp = await client.GetAsync("/unknown");
-        Assert.Equal(System.Net.HttpStatusCode.NotFound, notFoundResp.StatusCode);
+        notFoundResp.StatusCode.Should().Be(System.Net.HttpStatusCode.NotFound);
     }
 
     [Fact]
@@ -508,8 +519,8 @@ public class StateAndCommandTests
                 await Task.Delay(15);
             }
 
-            Assert.True(worker.IsReady);
-            Assert.Equal(3, fakeSocket.ConnectAttempts);
+            worker.IsReady.Should().BeTrue();
+            fakeSocket.ConnectAttempts.Should().Be(3);
 
             await worker.StopAsync(CancellationToken.None);
         }
@@ -548,11 +559,14 @@ public class StateAndCommandTests
         {
             return Task.FromResult(new PlexQueryResult(false, title, year, "None"));
         }
+
+        public Task<PlexServerStatusResult> GetServerStatusAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new PlexServerStatusResult(false, null, null, null, [], "Stub"));
     }
 
     private sealed class RecordingLogger<T> : Microsoft.Extensions.Logging.ILogger<T>
     {
-        public List<(Microsoft.Extensions.Logging.LogLevel Level, string Message)> Entries { get; } = new();
+        public List<(Microsoft.Extensions.Logging.LogLevel Level, string Message)> Entries { get; } = [];
 
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
@@ -568,21 +582,15 @@ public class StateAndCommandTests
         }
     }
 
-    private sealed class FakeSocketModeClient : SlackNet.ISlackSocketModeClient
+    private sealed class FakeSocketModeClient(int failuresBeforeSuccess) : SlackNet.ISlackSocketModeClient
     {
-        private readonly int _failuresBeforeSuccess;
         public int ConnectAttempts { get; private set; }
         public bool Connected { get; private set; }
-
-        public FakeSocketModeClient(int failuresBeforeSuccess)
-        {
-            _failuresBeforeSuccess = failuresBeforeSuccess;
-        }
 
         public Task Connect(SlackNet.SocketMode.SocketModeConnectionOptions? connectionOptions = null, CancellationToken cancellationToken = default)
         {
             ConnectAttempts++;
-            if (ConnectAttempts <= _failuresBeforeSuccess)
+            if (ConnectAttempts <= failuresBeforeSuccess)
             {
                 throw new HttpRequestException("Transient DNS failure");
             }
@@ -625,8 +633,8 @@ public class StateAndCommandTests
             return Task.FromResult(new DispatchResult(
                 true,
                 batchId ?? "mock-batch",
-                Array.Empty<CandidateItem>(),
-                Array.Empty<CandidateItem>(),
+                [],
+                [],
                 "✅ Dispatched mock items"));
         }
 
@@ -640,10 +648,23 @@ public class StateAndCommandTests
             return Task.FromResult(new DispatchResult(
                 true,
                 "direct-mock",
-                Array.Empty<CandidateItem>(),
-                Array.Empty<CandidateItem>(),
+                [],
+                [],
                 $"✅ Dispatched {query}"));
         }
+
+        public Task<string> GetSyncStatusAsync(
+            string? webhookUrl = null,
+            string? webhookSecret = null,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult("mock status");
+
+        public Task<string> TriggerLibraryOrganizeAsync(
+            bool dryRun = true,
+            string? webhookUrl = null,
+            string? webhookSecret = null,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult("mock organize");
     }
 
     [Fact]
@@ -661,12 +682,12 @@ public class StateAndCommandTests
             webhookUrl: "http://media-sync.local:5050/api/v1/sync/trigger",
             webhookSecret: "test-secret");
 
-        Assert.True(result.Dispatched);
-        Assert.NotNull(handler.LastBody);
-        var capturedBody = Encoding.UTF8.GetString(handler.LastBody);
-        Assert.Contains("\"title\":\"Severance\"", capturedBody);
-        Assert.Contains("\"year\":2022", capturedBody);
-        Assert.Contains("\"media_type\":\"TV\"", capturedBody);
+        result.Dispatched.Should().BeTrue();
+        handler.LastBody.Should().NotBeNull();
+        var capturedBody = Encoding.UTF8.GetString(handler.LastBody!);
+        capturedBody.Should().Contain("\"title\":\"Severance\"");
+        capturedBody.Should().Contain("\"year\":2022");
+        capturedBody.Should().Contain("\"media_type\":\"TV\"");
     }
 
     [Fact]
@@ -690,8 +711,8 @@ public class StateAndCommandTests
         };
 
         var response = await handler.Handle(command);
-        Assert.Equal(SlackNet.Interaction.ResponseType.InChannel, response.ResponseType);
-        Assert.Contains("Batman Knightfall Part 2: Knightquest", response.Message.Text);
+        response.ResponseType.Should().Be(SlackNet.Interaction.ResponseType.InChannel);
+        response.Message.Text.Should().Contain("Batman Knightfall Part 2: Knightquest");
     }
 
     [Fact]
@@ -703,7 +724,7 @@ public class StateAndCommandTests
             agyBinary: "/nonexistent/agy");
 
         var reply = await bridge.AskAsync("   ");
-        Assert.Equal("Please provide a non-empty prompt for Antigravity.", reply);
+        reply.Should().Be("Please provide a non-empty prompt for Antigravity.");
     }
 
     [Fact]
@@ -721,10 +742,10 @@ public class StateAndCommandTests
 
         var reply = await bridge.AskAsync("say hi", new Dictionary<string, string> { ["slack_user"] = "U123" });
 
-        Assert.Equal("Hi from Gemini!", reply);
-        Assert.NotNull(handler.LastRequest);
-        Assert.Contains("models/gemini-3.8-flash:generateContent", handler.LastRequest!.RequestUri!.ToString());
-        Assert.Equal("test-gemini-key", handler.LastRequest.Headers.GetValues("x-goog-api-key").Single());
+        reply.Should().Be("Hi from Gemini!");
+        handler.LastRequest.Should().NotBeNull();
+        handler.LastRequest!.RequestUri!.ToString().Should().Contain("models/gemini-3.8-flash:generateContent");
+        handler.LastRequest.Headers.GetValues("x-goog-api-key").Single().Should().Be("test-gemini-key");
     }
 
     [Fact]
@@ -738,7 +759,7 @@ public class StateAndCommandTests
             geminiApiKey: "bad-key");
 
         var reply = await bridge.AskAsync("say hi");
-        Assert.Contains("HTTP 401", reply);
+        reply.Should().Contain("HTTP 401");
     }
 
     [Fact]
@@ -771,10 +792,10 @@ public class StateAndCommandTests
 
         var reply = await bridge.AskAsync("say hi");
 
-        Assert.Equal("Fallback ok!", reply);
-        Assert.Equal(2, requestedUris.Count);
-        Assert.Contains("models/gemini-3.8-flash:generateContent", requestedUris[0]);
-        Assert.Contains("models/gemini-3.5-flash-lite:generateContent", requestedUris[1]);
+        reply.Should().Be("Fallback ok!");
+        requestedUris.Should().HaveCount(2);
+        requestedUris[0].Should().Contain("models/gemini-3.8-flash:generateContent");
+        requestedUris[1].Should().Contain("models/gemini-3.5-flash-lite:generateContent");
     }
 
     [Fact]
@@ -799,64 +820,48 @@ public class StateAndCommandTests
         };
 
         var ack = await handler.Handle(command);
-        Assert.Equal(SlackNet.Interaction.ResponseType.Ephemeral, ack.ResponseType);
-        Assert.Contains("Asking Antigravity", ack.Message.Text);
+        ack.ResponseType.Should().Be(SlackNet.Interaction.ResponseType.Ephemeral);
+        ack.Message.Text.Should().Contain("Asking Antigravity");
 
         var postedBody = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Contains("Hello from Jarvis!", postedBody);
-        Assert.Contains("\"response_type\":\"in_channel\"", postedBody);
+        postedBody.Should().Contain("Hello from Jarvis!");
+        postedBody.Should().Contain("\"response_type\":\"in_channel\"");
     }
 
-    private sealed class StubAgentBridge : IAgentBridge
+    private sealed class StubAgentBridge(string reply) : IAgentBridge
     {
-        private readonly string _reply;
-        public StubAgentBridge(string reply) => _reply = reply;
         public Task<string> AskAsync(string prompt, IDictionary<string, string>? context = null, CancellationToken cancellationToken = default)
-            => Task.FromResult(_reply);
+            => Task.FromResult(reply);
         public Task<string> TriageAlertAsync(string alertText, string @namespace, string deployment, string pod, CancellationToken cancellationToken = default)
-            => Task.FromResult(_reply);
+            => Task.FromResult(reply);
     }
 
-    private sealed class SequenceGeminiHttpHandler : HttpMessageHandler
+    private sealed class SequenceGeminiHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
-        private readonly Func<HttpRequestMessage, HttpResponseMessage> _responder;
-        public SequenceGeminiHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) => _responder = responder;
-
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => Task.FromResult(_responder(request));
+            => Task.FromResult(responder(request));
     }
 
-    private sealed class StubGeminiHttpHandler : HttpMessageHandler
+    private sealed class StubGeminiHttpHandler(System.Net.HttpStatusCode statusCode, string body) : HttpMessageHandler
     {
-        private readonly System.Net.HttpStatusCode _statusCode;
-        private readonly string _body;
         public HttpRequestMessage? LastRequest { get; private set; }
-
-        public StubGeminiHttpHandler(System.Net.HttpStatusCode statusCode, string body)
-        {
-            _statusCode = statusCode;
-            _body = body;
-        }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             LastRequest = request;
-            return Task.FromResult(new HttpResponseMessage(_statusCode)
+            return Task.FromResult(new HttpResponseMessage(statusCode)
             {
-                Content = new StringContent(_body, Encoding.UTF8, "application/json")
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
             });
         }
     }
 
-    private sealed class CallbackHttpHandler : HttpMessageHandler
+    private sealed class CallbackHttpHandler(Action<string> onBody) : HttpMessageHandler
     {
-        private readonly Action<string> _onBody;
-        public CallbackHttpHandler(Action<string> onBody) => _onBody = onBody;
-
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var body = request.Content != null ? await request.Content.ReadAsStringAsync(cancellationToken) : string.Empty;
-            _onBody(body);
+            onBody(body);
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK);
         }
     }
@@ -870,7 +875,7 @@ public class StateAndCommandTests
             agyBinary: "/nonexistent/agy-binary-path");
 
         var reply = await bridge.AskAsync("check cluster status");
-        Assert.Contains("Antigravity CLI (`/nonexistent/agy-binary-path`) invocation notice:", reply);
+        reply.Should().Contain("Antigravity CLI (`/nonexistent/agy-binary-path`) invocation notice:");
     }
 
     [Fact]
@@ -887,9 +892,9 @@ public class StateAndCommandTests
                 agyWorkspace: tempWorkspace);
 
             var reply = await bridge.AskAsync("status", new Dictionary<string, string> { ["channel_id"] = "C123" });
-            Assert.Contains($"--add-dir {tempWorkspace}", reply);
-            Assert.Contains("--prompt", reply);
-            Assert.Contains("channel_id: C123", reply);
+            reply.Should().Contain($"--add-dir {tempWorkspace}");
+            reply.Should().Contain("--prompt");
+            reply.Should().Contain("channel_id: C123");
         }
         finally
         {
@@ -901,6 +906,12 @@ public class StateAndCommandTests
     {
         public Task<PodDiagnosticsResult> GetPodDiagnosticsAsync(string ns, string pod, int tailLines = 80, CancellationToken cancellationToken = default)
             => Task.FromResult(new PodDiagnosticsResult(ns, pod, true, "Running", "ok"));
+
+        public Task<IReadOnlyList<KubernetesEventEntry>> ListNamespaceEventsAsync(string ns, string? involvedObjectName = null, int limit = 30, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<KubernetesEventEntry>>([]);
+
+        public Task<WorkloadStatusResult> GetWorkloadStatusAsync(string ns, string workloadName, string kind = "Deployment", CancellationToken cancellationToken = default)
+            => Task.FromResult(new WorkloadStatusResult(ns, kind, workloadName, true, 1, 1, 1, "Available=True"));
 
         public Task<RestartDeploymentResult> RestartDeploymentAsync(string ns, string deployment, CancellationToken cancellationToken = default)
             => Task.FromResult(new RestartDeploymentResult(ns, deployment, true, "restarted"));
@@ -915,22 +926,22 @@ public class StateAndCommandTests
             "SLACK_ACTIVITY_CHANNEL" => "C_ACTIVITY",
             _ => null
         });
-        Assert.Equal("C_ALERTS", isolated.AlertsChannelId);
-        Assert.Equal("C_ACTIVITY", isolated.ActivityChannelId);
-        Assert.True(isolated.HasDedicatedActivityChannel);
+        isolated.AlertsChannelId.Should().Be("C_ALERTS");
+        isolated.ActivityChannelId.Should().Be("C_ACTIVITY");
+        isolated.HasDedicatedActivityChannel.Should().BeTrue();
 
         var fallback = new Jarvis.Sharp.Slack.SlackChannelRouter(k => k switch
         {
             "SLACK_ALERTS_CHANNEL" => "C_ALERTS",
             _ => null
         });
-        Assert.Equal("C_ALERTS", fallback.AlertsChannelId);
-        Assert.Equal("C_ALERTS", fallback.ActivityChannelId);
-        Assert.False(fallback.HasDedicatedActivityChannel);
+        fallback.AlertsChannelId.Should().Be("C_ALERTS");
+        fallback.ActivityChannelId.Should().Be("C_ALERTS");
+        fallback.HasDedicatedActivityChannel.Should().BeFalse();
 
-        Assert.True(Jarvis.Sharp.Slack.SlackChannelRouter.IsRoutineActivityMessage(":arrow_down: *Download Started* (Movies)"));
-        Assert.True(Jarvis.Sharp.Slack.SlackChannelRouter.IsRoutineActivityMessage(":sparkles: *Movie Quality Upgrade Found*"));
-        Assert.False(Jarvis.Sharp.Slack.SlackChannelRouter.IsRoutineActivityMessage("[FIRING] K3s Pod CrashLooping namespace=media"));
+        Jarvis.Sharp.Slack.SlackChannelRouter.IsRoutineActivityMessage(":arrow_down: *Download Started* (Movies)").Should().BeTrue();
+        Jarvis.Sharp.Slack.SlackChannelRouter.IsRoutineActivityMessage(":sparkles: *Movie Quality Upgrade Found*").Should().BeTrue();
+        Jarvis.Sharp.Slack.SlackChannelRouter.IsRoutineActivityMessage("[FIRING] K3s Pod CrashLooping namespace=media").Should().BeFalse();
     }
 
     [Fact]
@@ -982,12 +993,12 @@ public class StateAndCommandTests
                 Command = "/progress"
             });
 
-            Assert.Equal(SlackNet.Interaction.ResponseType.InChannel, resp.ResponseType);
-            Assert.Contains("62.5%", resp.Message.Text);
-            Assert.Contains("15.0 MB/s", resp.Message.Text);
-            Assert.Contains("Quality Upgrade", resp.Message.Text);
-            Assert.Contains("Dune: Part Two 2024", resp.Message.Text);
-            Assert.Equal("http://media-sync.local:5050/api/v1/sync/status", httpHandler.LastRequest!.RequestUri!.ToString());
+            resp.ResponseType.Should().Be(SlackNet.Interaction.ResponseType.InChannel);
+            resp.Message.Text.Should().Contain("62.5%");
+            resp.Message.Text.Should().Contain("15.0 MB/s");
+            resp.Message.Text.Should().Contain("Quality Upgrade");
+            resp.Message.Text.Should().Contain("Dune: Part Two 2024");
+            httpHandler.LastRequest!.RequestUri!.ToString().Should().Be("http://media-sync.local:5050/api/v1/sync/status");
 
             var downloadHandler = new Jarvis.Sharp.Slack.DownloadCommandHandler(
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<Jarvis.Sharp.Slack.DownloadCommandHandler>.Instance,
@@ -1003,7 +1014,7 @@ public class StateAndCommandTests
                 Command = "/download",
                 Text = "status"
             });
-            Assert.Contains("62.5%", dlStatusResp.Message.Text);
+            dlStatusResp.Message.Text.Should().Contain("62.5%");
         }
         finally
         {

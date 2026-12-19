@@ -16,6 +16,7 @@ public class Worker : BackgroundService
     private readonly ILogger<Worker> _logger;
     private readonly AuthorizationGuard _authGuard;
     private readonly CandidateStateStore _stateStore;
+    private readonly IncidentStateStore? _incidentStore;
     private readonly ISlackSocketModeClient? _socketModeClient;
     private readonly TimeSpan _initialRetryDelay;
     private readonly TimeSpan _maxRetryDelay;
@@ -29,7 +30,8 @@ public class Worker : BackgroundService
         ILogger<Worker> logger,
         AuthorizationGuard authGuard,
         CandidateStateStore stateStore,
-        ISlackSocketModeClient? socketModeClient = null)
+        ISlackSocketModeClient? socketModeClient = null,
+        IncidentStateStore? incidentStore = null)
         : this(
             logger,
             authGuard,
@@ -37,7 +39,8 @@ public class Worker : BackgroundService
             socketModeClient,
             DefaultInitialRetryDelay,
             DefaultMaxRetryDelay,
-            ResolveHealthPort())
+            healthPort: 0,
+            incidentStore: incidentStore)
     {
     }
 
@@ -48,11 +51,13 @@ public class Worker : BackgroundService
         ISlackSocketModeClient? socketModeClient,
         TimeSpan initialRetryDelay,
         TimeSpan maxRetryDelay,
-        int healthPort = 0)
+        int healthPort = 0,
+        IncidentStateStore? incidentStore = null)
     {
         _logger = logger;
         _authGuard = authGuard;
         _stateStore = stateStore;
+        _incidentStore = incidentStore;
         _socketModeClient = socketModeClient;
         _initialRetryDelay = initialRetryDelay > TimeSpan.Zero ? initialRetryDelay : DefaultInitialRetryDelay;
         _maxRetryDelay = maxRetryDelay >= _initialRetryDelay ? maxRetryDelay : _initialRetryDelay;
@@ -98,10 +103,16 @@ public class Worker : BackgroundService
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            var evicted = _stateStore.EvictExpired();
-            if (evicted > 0)
+            var evictedCandidates = _stateStore.EvictExpired();
+            if (evictedCandidates > 0)
             {
-                _logger.LogInformation("🧹 [Jarvis.Sharp] Evicted {Count} expired candidate batch(es).", evicted);
+                _logger.LogInformation("🧹 [Jarvis.Sharp] Evicted {Count} expired candidate batch(es).", evictedCandidates);
+            }
+
+            var evictedIncidents = _incidentStore?.EvictExpired() ?? 0;
+            if (evictedIncidents > 0)
+            {
+                _logger.LogInformation("🧹 [Jarvis.Sharp] Evicted {Count} expired incident proposal(s).", evictedIncidents);
             }
 
             try

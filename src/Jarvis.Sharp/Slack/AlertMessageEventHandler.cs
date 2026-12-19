@@ -7,30 +7,21 @@ using SlackNet;
 using SlackNet.Events;
 using SlackNet.WebApi;
 
-public class AlertMessageEventHandler : IEventHandler<MessageEvent>
+public class AlertMessageEventHandler(
+    ILogger<AlertMessageEventHandler> logger,
+    IAgentBridge agentBridge,
+    ISlackApiClient slackClient,
+    SlackChannelRouter? channelRouter = null,
+    bool? enableLegacyScraping = null) : IEventHandler<MessageEvent>
 {
     private static readonly Regex AlertNamespaceRegex = new(@"namespace\s*[=:]\s*([a-z0-9-]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex AlertDeploymentRegex = new(@"deployment\s*[=:]\s*([a-z0-9.-]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex AlertPodRegex = new(@"pod\s*[=:]\s*([a-z0-9.-]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex PodSuffixRegex = new(@"-[a-z0-9]{5,10}-[a-z0-9]{5}$", RegexOptions.Compiled);
-
-    private readonly ILogger<AlertMessageEventHandler> _logger;
-    private readonly IAgentBridge _agentBridge;
-    private readonly ISlackApiClient _slackClient;
-    private readonly string _alertsChannelId;
-
-    public AlertMessageEventHandler(
-        ILogger<AlertMessageEventHandler> logger,
-        IAgentBridge agentBridge,
-        ISlackApiClient slackClient,
-        SlackChannelRouter? channelRouter = null)
-    {
-        _logger = logger;
-        _agentBridge = agentBridge;
-        _slackClient = slackClient;
-        _alertsChannelId = channelRouter?.AlertsChannelId
+    private readonly string _alertsChannelId = channelRouter?.AlertsChannelId
                            ?? (Environment.GetEnvironmentVariable("SLACK_ALERTS_CHANNEL") ?? string.Empty).Trim();
-    }
+    private readonly bool _enableLegacyScraping = enableLegacyScraping ??
+            string.Equals(Environment.GetEnvironmentVariable("ENABLE_LEGACY_SLACK_ALERT_SCRAPING")?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
 
     public static (string Namespace, string Deployment, string Pod) ExtractAlertTargets(string alertText)
     {
@@ -50,6 +41,11 @@ public class AlertMessageEventHandler : IEventHandler<MessageEvent>
 
     public async Task Handle(MessageEvent slackEvent)
     {
+        if (!_enableLegacyScraping)
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(_alertsChannelId) || slackEvent.Channel != _alertsChannelId)
         {
             return;
@@ -70,13 +66,13 @@ public class AlertMessageEventHandler : IEventHandler<MessageEvent>
         try
         {
             var targets = ExtractAlertTargets(text);
-            _logger.LogInformation("🚨 Intercepted Grafana alert for {Namespace}/{Deployment}/{Pod}. Initiating triage...",
+            logger.LogInformation("🚨 Intercepted Grafana alert for {Namespace}/{Deployment}/{Pod}. Initiating triage...",
                 targets.Namespace, targets.Deployment, targets.Pod);
 
-            var diagnosis = await _agentBridge.TriageAlertAsync(text, targets.Namespace, targets.Deployment, targets.Pod);
+            var diagnosis = await agentBridge.TriageAlertAsync(text, targets.Namespace, targets.Deployment, targets.Pod);
             var blocks = BlockKitBuilder.BuildAlertTriageBlocks(text, targets.Namespace, targets.Deployment, targets.Pod, diagnosis);
 
-            await _slackClient.Chat.PostMessage(new Message
+            await slackClient.Chat.PostMessage(new Message
             {
                 Channel = slackEvent.Channel,
                 ThreadTs = slackEvent.Ts,
@@ -84,11 +80,11 @@ public class AlertMessageEventHandler : IEventHandler<MessageEvent>
                 Blocks = blocks
             });
 
-            _logger.LogInformation("✅ Posted automated triage blocks to alert thread {Ts}", slackEvent.Ts);
+            logger.LogInformation("✅ Posted automated triage blocks to alert thread {Ts}", slackEvent.Ts);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to triage alert message {Ts} in channel {Channel}", slackEvent.Ts, slackEvent.Channel);
+            logger.LogError(ex, "Failed to triage alert message {Ts} in channel {Channel}", slackEvent.Ts, slackEvent.Channel);
         }
     }
 }

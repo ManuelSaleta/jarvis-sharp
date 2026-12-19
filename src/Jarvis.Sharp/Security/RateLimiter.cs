@@ -2,9 +2,8 @@ namespace Jarvis.Sharp.Security;
 
 using System.Collections.Concurrent;
 
-public class RateLimitExceededException : InvalidOperationException
+public class RateLimitExceededException(string message) : InvalidOperationException(message)
 {
-    public RateLimitExceededException(string message) : base(message) { }
 }
 
 public class RateLimiter

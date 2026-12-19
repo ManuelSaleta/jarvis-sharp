@@ -4,7 +4,6 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Jarvis.Sharp.Security;
 using Jarvis.Sharp.Services;
-using Jarvis.Sharp.State;
 using Microsoft.Extensions.Logging;
 using SlackNet;
 using SlackNet.Blocks;
@@ -13,38 +12,18 @@ using SlackNet.WebApi;
 
 public class CandidateActionPayload
 {
-    public List<int> Indices { get; set; } = new();
+    public List<int> Indices { get; set; } = [];
     public string BatchId { get; set; } = string.Empty;
 }
 
-public class CandidateActionHandler : IBlockActionHandler<ButtonAction>
+public class CandidateActionHandler(
+    ILogger<CandidateActionHandler> logger,
+    AuthorizationGuard authGuard,
+    RateLimiter rateLimiter,
+    IMediaSyncDispatcher dispatcher,
+    HttpClient httpClient,
+    ISlackApiClient slackClient) : IBlockActionHandler<ButtonAction>
 {
-    private readonly ILogger<CandidateActionHandler> _logger;
-    private readonly AuthorizationGuard _authGuard;
-    private readonly RateLimiter _rateLimiter;
-    private readonly CandidateStateStore _stateStore;
-    private readonly IMediaSyncDispatcher _dispatcher;
-    private readonly HttpClient _httpClient;
-    private readonly ISlackApiClient _slackClient;
-
-    public CandidateActionHandler(
-        ILogger<CandidateActionHandler> logger,
-        AuthorizationGuard authGuard,
-        RateLimiter rateLimiter,
-        CandidateStateStore stateStore,
-        IMediaSyncDispatcher dispatcher,
-        HttpClient httpClient,
-        ISlackApiClient slackClient)
-    {
-        _logger = logger;
-        _authGuard = authGuard;
-        _rateLimiter = rateLimiter;
-        _stateStore = stateStore;
-        _dispatcher = dispatcher;
-        _httpClient = httpClient;
-        _slackClient = slackClient;
-    }
-
     public async Task Handle(ButtonAction action, BlockActionRequest request)
     {
         if (!(action.ActionId?.StartsWith("media_sync_download_item", StringComparison.OrdinalIgnoreCase) ?? false))
@@ -56,8 +35,8 @@ public class CandidateActionHandler : IBlockActionHandler<ButtonAction>
 
         try
         {
-            var verifiedUser = _authGuard.RequireAuthorized(userId);
-            _rateLimiter.Check(verifiedUser);
+            var verifiedUser = authGuard.RequireAuthorized(userId);
+            rateLimiter.Check(verifiedUser);
 
             CandidateActionPayload? payload = null;
             var actionValue = action.Value;
@@ -68,7 +47,7 @@ public class CandidateActionHandler : IBlockActionHandler<ButtonAction>
                     new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             }
 
-            var indices = payload?.Indices ?? new List<int>();
+            var indices = payload?.Indices ?? [];
             var batchId = payload?.BatchId;
 
             if (indices.Count == 0)
@@ -77,7 +56,7 @@ public class CandidateActionHandler : IBlockActionHandler<ButtonAction>
                 return;
             }
 
-            var result = await _dispatcher.DispatchApprovedCandidatesAsync(
+            var result = await dispatcher.DispatchApprovedCandidatesAsync(
                 batchId,
                 indices,
                 requestedBy: $"slack:{verifiedUser}");
@@ -86,17 +65,17 @@ public class CandidateActionHandler : IBlockActionHandler<ButtonAction>
         }
         catch (UnauthorizedAccessException uex)
         {
-            _logger.LogWarning("Unauthorized candidate approval attempt from '{UserId}': {Message}", userId, uex.Message);
+            logger.LogWarning("Unauthorized candidate approval attempt from '{UserId}': {Message}", userId, uex.Message);
             await SendResponseAsync(request, $"⛔ {uex.Message}", isEphemeral: true);
         }
         catch (RateLimitExceededException rex)
         {
-            _logger.LogWarning("Rate limit exceeded for user '{UserId}': {Message}", userId, rex.Message);
+            logger.LogWarning("Rate limit exceeded for user '{UserId}': {Message}", userId, rex.Message);
             await SendResponseAsync(request, $"⛔ {rex.Message}", isEphemeral: true);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error processing candidate button click");
+            logger.LogError(ex, "Error processing candidate button click");
             await SendResponseAsync(request, $"⚠️ Failed to approve candidate: {ex.Message}", isEphemeral: true);
         }
     }
@@ -113,12 +92,12 @@ public class CandidateActionHandler : IBlockActionHandler<ButtonAction>
                     response_type = isEphemeral ? "ephemeral" : "in_channel",
                     replace_original = false
                 };
-                await _httpClient.PostAsJsonAsync(request.ResponseUrl, payload);
+                await httpClient.PostAsJsonAsync(request.ResponseUrl, payload);
                 return;
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to respond via ResponseUrl '{Url}'", request.ResponseUrl);
+                logger.LogWarning(ex, "Failed to respond via ResponseUrl '{Url}'", request.ResponseUrl);
             }
         }
 
@@ -128,16 +107,16 @@ public class CandidateActionHandler : IBlockActionHandler<ButtonAction>
             {
                 if (isEphemeral && request.User?.Id != null)
                 {
-                    await _slackClient.Chat.PostEphemeral(request.User.Id, new Message { Text = text, Channel = request.Channel.Id });
+                    await slackClient.Chat.PostEphemeral(request.User.Id, new Message { Text = text, Channel = request.Channel.Id });
                 }
                 else
                 {
-                    await _slackClient.Chat.PostMessage(new Message { Text = text, Channel = request.Channel.Id });
+                    await slackClient.Chat.PostMessage(new Message { Text = text, Channel = request.Channel.Id });
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to post Slack message to channel '{Channel}'", request.Channel.Id);
+                logger.LogWarning(ex, "Failed to post Slack message to channel '{Channel}'", request.Channel.Id);
             }
         }
     }

@@ -4,31 +4,20 @@ using System.Net;
 using System.Text;
 using Microsoft.Extensions.Logging;
 
-public sealed class HealthProbeServer : IAsyncDisposable
+public sealed class HealthProbeServer(int port, Func<bool> isReady, ILogger logger, string host = "+") : IAsyncDisposable
 {
-    private readonly int _port;
-    private readonly Func<bool> _isReady;
-    private readonly ILogger _logger;
-    private readonly string _prefix;
+    private readonly string _prefix = $"http://{host}:{port}/";
     private HttpListener? _listener;
     private CancellationTokenSource? _cts;
     private Task? _listenTask;
-
-    public HealthProbeServer(int port, Func<bool> isReady, ILogger logger, string host = "+")
-    {
-        _port = port;
-        _isReady = isReady;
-        _logger = logger;
-        _prefix = $"http://{host}:{port}/";
-    }
 
     public bool IsListening => _listener?.IsListening ?? false;
 
     public void Start(CancellationToken stoppingToken)
     {
-        if (_port <= 0)
+        if (port <= 0)
         {
-            _logger.LogInformation("ℹ️ [Jarvis.Sharp] Health probe server disabled (HEALTH_PORT={Port}).", _port);
+            logger.LogInformation("ℹ️ [Jarvis.Sharp] Health probe server disabled (HEALTH_PORT={Port}).", port);
             return;
         }
 
@@ -40,11 +29,11 @@ public sealed class HealthProbeServer : IAsyncDisposable
             _listener = listener;
             _cts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             _listenTask = Task.Run(() => AcceptLoopAsync(listener, _cts.Token), CancellationToken.None);
-            _logger.LogInformation("🩺 [Jarvis.Sharp] Health probe server listening on {Prefix} (/healthz, /readyz).", _prefix);
+            logger.LogInformation("🩺 [Jarvis.Sharp] Health probe server listening on {Prefix} (/healthz, /readyz).", _prefix);
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "⚠️ [Jarvis.Sharp] Failed to start health probe server on {Prefix}. Continuing without HTTP health endpoint.", _prefix);
+            logger.LogWarning(ex, "⚠️ [Jarvis.Sharp] Failed to start health probe server on {Prefix}. Continuing without HTTP health endpoint.", _prefix);
         }
     }
 
@@ -92,7 +81,7 @@ public sealed class HealthProbeServer : IAsyncDisposable
             }
             else if (string.Equals(path, "/readyz", StringComparison.OrdinalIgnoreCase))
             {
-                if (_isReady())
+                if (isReady())
                 {
                     statusCode = 200;
                     body = "ready\n";
@@ -118,7 +107,7 @@ public sealed class HealthProbeServer : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Error writing health probe HTTP response.");
+            logger.LogDebug(ex, "Error writing health probe HTTP response.");
         }
     }
 
