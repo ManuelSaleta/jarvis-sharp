@@ -199,14 +199,15 @@ public class StateAndCommandTests
 
         var alert2 = "[FIRING:1] Container OOMKilled pod: jellyfin-server-5d6e7f8a-xyz09";
         var (ns2, deploy2, pod2) = Jarvis.Sharp.Slack.AlertMessageEventHandler.ExtractAlertTargets(alert2);
-        ns2.Should().Be("media");
+        ns2.Should().BeEmpty();
         deploy2.Should().Be("jellyfin-server");
         pod2.Should().Be("jellyfin-server-5d6e7f8a-xyz09");
 
         var alert3 = "Generic alert without metadata";
-        var (ns3, _, pod3) = Jarvis.Sharp.Slack.AlertMessageEventHandler.ExtractAlertTargets(alert3);
-        ns3.Should().Be("media");
-        pod3.Should().Be("vpn-media-sync-0");
+        var (ns3, deploy3, pod3) = Jarvis.Sharp.Slack.AlertMessageEventHandler.ExtractAlertTargets(alert3);
+        ns3.Should().BeEmpty();
+        deploy3.Should().BeEmpty();
+        pod3.Should().BeEmpty();
     }
 
     [Fact]

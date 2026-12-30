@@ -58,9 +58,16 @@ public static class ServiceCollectionExtensions
             stateFilePath: Environment.GetEnvironmentVariable("CANDIDATE_STATE_PATH"),
             logger: sp.GetService<ILogger<CandidateStateStore>>()));
 
-        services.AddSingleton(sp => new IncidentStateStore(
-            stateFilePath: Environment.GetEnvironmentVariable("INCIDENT_STATE_PATH") ?? "/state/incidents.json",
-            logger: sp.GetService<ILogger<IncidentStateStore>>()));
+        services.AddSingleton(sp =>
+        {
+            var configuredPath = Environment.GetEnvironmentVariable("INCIDENT_STATE_PATH")?.Trim();
+            var resolvedPath = !string.IsNullOrWhiteSpace(configuredPath)
+                ? configuredPath
+                : Directory.Exists("/state") ? "/state/incidents.json" : null;
+            return new IncidentStateStore(
+                stateFilePath: resolvedPath,
+                logger: sp.GetService<ILogger<IncidentStateStore>>());
+        });
 
         // Shared ChaoticDreams Published SDKs: Simple.Sdk + Plex.Core.Http
         services.AddHttpClient();

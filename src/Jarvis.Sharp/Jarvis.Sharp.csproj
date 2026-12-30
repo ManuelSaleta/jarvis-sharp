@@ -48,6 +48,7 @@
     <PackageReference Include="SlackNet" Version="0.20.0" />
     <PackageReference Include="SlackNet.Extensions.DependencyInjection" Version="0.20.0" />
     <PackageReference Include="Sync.Sharp" Version="0.0.4" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
 </Project>

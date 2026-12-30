@@ -381,7 +381,7 @@ public sealed class IncidentStateStore
     private int EvictExpiredLocked(DateTimeOffset current)
     {
         var expiredKeys = _incidents
-            .Where(kvp => current - kvp.Value.CreatedAt > _ttl)
+            .Where(kvp => kvp.Value.Status != IncidentStatus.Executing && current - kvp.Value.CreatedAt > _ttl)
             .Select(kvp => kvp.Key)
             .ToList();
 
@@ -434,9 +434,28 @@ public sealed class IncidentStateStore
                 var loaded = JsonSerializer.Deserialize<List<IncidentRecord>>(json, JsonOptions);
                 if (loaded != null)
                 {
+                    var recoveredAny = false;
                     foreach (var rec in loaded)
                     {
-                        _incidents[rec.IncidentId] = rec;
+                        if (rec.Status == IncidentStatus.Executing)
+                        {
+                            _incidents[rec.IncidentId] = rec with
+                            {
+                                Status = IncidentStatus.Failed,
+                                UpdatedAt = DateTimeOffset.UtcNow,
+                                ExecutionSummary = "Executor did not survive process restart; manual verification required."
+                            };
+                            recoveredAny = true;
+                        }
+                        else
+                        {
+                            _incidents[rec.IncidentId] = rec;
+                        }
+                    }
+
+                    if (recoveredAny)
+                    {
+                        PersistToDiskLocked();
                     }
                 }
             }

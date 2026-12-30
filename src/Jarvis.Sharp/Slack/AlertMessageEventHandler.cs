@@ -30,11 +30,13 @@ public class AlertMessageEventHandler(
         var deployMatch = AlertDeploymentRegex.Match(text);
         var podMatch = AlertPodRegex.Match(text);
 
-        var ns = nsMatch.Success ? nsMatch.Groups[1].Value : "media";
-        var pod = podMatch.Success ? podMatch.Groups[1].Value : "vpn-media-sync-0";
+        var ns = nsMatch.Success ? nsMatch.Groups[1].Value : string.Empty;
+        var pod = podMatch.Success ? podMatch.Groups[1].Value : string.Empty;
         var deployment = deployMatch.Success
             ? deployMatch.Groups[1].Value
-            : PodSuffixRegex.Replace(pod, string.Empty);
+            : !string.IsNullOrEmpty(pod)
+                ? PodSuffixRegex.Replace(pod, string.Empty)
+                : string.Empty;
 
         return (ns, deployment, pod);
     }
