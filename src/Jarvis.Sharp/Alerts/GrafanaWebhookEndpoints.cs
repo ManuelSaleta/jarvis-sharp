@@ -8,6 +8,8 @@ using Microsoft.AspNetCore.Routing;
 
 public static class GrafanaWebhookEndpoints
 {
+    public const int MaxRequestBodyBytes = 1024 * 1024; // 1 MiB
+
     private static readonly JsonSerializerOptions WebhookJsonOptions = new()
     {
         PropertyNameCaseInsensitive = true
@@ -31,8 +33,30 @@ public static class GrafanaWebhookEndpoints
                 return Results.Json(new { error = "Webhook authentication secret is not configured." }, statusCode: StatusCodes.Status503ServiceUnavailable);
             }
 
+            if (httpContext.Request.ContentLength is > MaxRequestBodyBytes)
+            {
+                return Results.Json(
+                    new { error = $"Grafana webhook payload exceeds maximum allowed size of {MaxRequestBodyBytes} bytes." },
+                    statusCode: StatusCodes.Status413PayloadTooLarge);
+            }
+
             using var ms = new MemoryStream();
-            await httpContext.Request.Body.CopyToAsync(ms, cancellationToken);
+            var buffer = new byte[8192];
+            int totalRead = 0;
+            int bytesRead;
+            while ((bytesRead = await httpContext.Request.Body.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken)) > 0)
+            {
+                totalRead += bytesRead;
+                if (totalRead > MaxRequestBodyBytes)
+                {
+                    return Results.Json(
+                        new { error = $"Grafana webhook payload exceeds maximum allowed size of {MaxRequestBodyBytes} bytes." },
+                        statusCode: StatusCodes.Status413PayloadTooLarge);
+                }
+
+                ms.Write(buffer, 0, bytesRead);
+            }
+
             var rawBytes = ms.ToArray();
 
             var authHeader = httpContext.Request.Headers.Authorization.ToString();

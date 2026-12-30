@@ -15,6 +15,7 @@ public sealed class GrafanaAlertIngestionQueue
 {
     private readonly Channel<GrafanaWebhookPayload> _channel;
     private readonly ConcurrentDictionary<string, DateTimeOffset> _recentFingerprints = new(StringComparer.Ordinal);
+    private readonly object _dedupLock = new();
     private readonly TimeSpan _cooldownWindow;
 
     public GrafanaAlertIngestionQueue(int capacity = 64, TimeSpan? cooldownWindow = null)
@@ -43,23 +44,26 @@ public sealed class GrafanaAlertIngestionQueue
         var current = now ?? DateTimeOffset.UtcNow;
         var clean = fingerprint.Trim();
 
-        // Evict stale cooldown entries
-        foreach (var kvp in _recentFingerprints)
+        lock (_dedupLock)
         {
-            if (current - kvp.Value > _cooldownWindow)
+            // Evict stale cooldown entries
+            foreach (var kvp in _recentFingerprints)
             {
-                _recentFingerprints.TryRemove(kvp.Key, out _);
+                if (current - kvp.Value > _cooldownWindow)
+                {
+                    _recentFingerprints.TryRemove(kvp.Key, out _);
+                }
             }
-        }
 
-        if (_recentFingerprints.TryGetValue(clean, out var lastSeen) &&
-            current - lastSeen < _cooldownWindow)
-        {
-            return false;
-        }
+            if (_recentFingerprints.TryGetValue(clean, out var lastSeen) &&
+                current - lastSeen < _cooldownWindow)
+            {
+                return false;
+            }
 
-        _recentFingerprints[clean] = current;
-        return true;
+            _recentFingerprints[clean] = current;
+            return true;
+        }
     }
 
     public void ClearFingerprintCooldown(string fingerprint)
@@ -145,19 +149,31 @@ public sealed class GrafanaAlertCoordinator(
             if (!string.IsNullOrWhiteSpace(record.SlackChannelId) && !string.IsNullOrWhiteSpace(record.SlackMessageTs))
             {
                 var updatedBlocks = BlockKitBuilder.BuildIncidentProposalRawBlocks(record);
-                await slackProvider.UpdateAsync(record.SlackMessageTs, new Message
+                var updateResp = await slackProvider.UpdateAsync(record.SlackMessageTs, new Message
                 {
                     Channel = record.SlackChannelId,
                     Text = $"🟢 Resolved: {record.AlertTitle}",
                     Blocks = updatedBlocks
                 }, cancellationToken);
 
-                await slackProvider.PostAsync(new Message
+                if (updateResp is { IsSuccess: false })
+                {
+                    logger.LogWarning("Failed to update resolved proposal card for incident {IncidentId}: {Error}",
+                        record.IncidentId, updateResp.Error);
+                }
+
+                var postResp = await slackProvider.PostAsync(new Message
                 {
                     Channel = record.SlackChannelId,
                     ThreadTs = record.SlackMessageTs,
                     Text = $"🟢 *Alert Resolved in Grafana* for `{record.Namespace}/{(string.IsNullOrWhiteSpace(record.Pod) ? record.Deployment : record.Pod)}`. Pending manual remediation actions closed."
                 }, cancellationToken);
+
+                if (postResp is { IsSuccess: false })
+                {
+                    logger.LogWarning("Failed to post resolution thread reply for incident {IncidentId}: {Error}",
+                        record.IncidentId, postResp.Error);
+                }
             }
         }
     }
@@ -225,6 +241,7 @@ public sealed class GrafanaAlertCoordinator(
         }
         else
         {
+            queue.ClearFingerprintCooldown(ctx.Fingerprint);
             logger.LogWarning("⚠️ Posted or attempted Slack proposal for incident {IncidentId}, response ok={Ok}, err={Error}.",
                 record.IncidentId, postResp?.IsSuccess, postResp?.Error);
         }
