@@ -437,8 +437,13 @@ public class RemediationActionHandler(
                     response_type = isEphemeral ? "ephemeral" : "in_channel",
                     replace_original = false
                 };
-                await httpClient.PostAsJsonAsync(request.ResponseUrl, payload);
-                return;
+                using var response = await httpClient.PostAsJsonAsync(request.ResponseUrl, payload);
+                if (response.IsSuccessStatusCode)
+                {
+                    return;
+                }
+                logger.LogWarning("ResponseUrl '{Url}' returned HTTP {StatusCode}; falling back to Slack Web API.",
+                    request.ResponseUrl, (int)response.StatusCode);
             }
             catch (Exception ex)
             {

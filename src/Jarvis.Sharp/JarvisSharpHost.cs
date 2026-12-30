@@ -29,6 +29,7 @@ public static class JarvisSharpHost
 
         var port = Worker.ResolveHealthPort();
         var urlsConfigured = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ASPNETCORE_URLS")) ||
+                             !string.IsNullOrWhiteSpace(builder.Configuration["Urls"]) ||
                              (args?.Any(a => a.StartsWith("--urls", StringComparison.OrdinalIgnoreCase)) ?? false);
 
         if (!urlsConfigured && port > 0)
@@ -89,10 +90,15 @@ public static class JarvisSharpHost
     {
         var effectiveArgs = args ?? [];
         var isStdioMode = effectiveArgs.Any(a => string.Equals(a, "--stdio", StringComparison.OrdinalIgnoreCase));
+        var allowUnconfigured = effectiveArgs.Any(a => string.Equals(a, "--allow-unconfigured", StringComparison.OrdinalIgnoreCase));
+        var hostArgs = effectiveArgs
+            .Where(a => !string.Equals(a, "--stdio", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(a, "--allow-unconfigured", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
 
         if (isStdioMode)
         {
-            var stdioBuilder = Host.CreateApplicationBuilder(effectiveArgs);
+            var stdioBuilder = Host.CreateApplicationBuilder(hostArgs);
             stdioBuilder.Configuration.AddJarvisSharpConfiguration();
             stdioBuilder.Logging.ClearProviders();
             stdioBuilder.Logging.AddConsole(opts => opts.LogToStandardErrorThreshold = LogLevel.Trace);
@@ -103,11 +109,10 @@ public static class JarvisSharpHost
             return 0;
         }
 
-        var builder = CreateBuilder(effectiveArgs);
+        var builder = CreateBuilder(hostArgs);
         await using var app = builder.Build();
         app.MapJarvisSharpEndpoints();
 
-        var allowUnconfigured = effectiveArgs.Any(a => string.Equals(a, "--allow-unconfigured", StringComparison.OrdinalIgnoreCase));
         if (!allowUnconfigured)
         {
             var missingEnvVars = Program.ValidateRequiredEnvironment();

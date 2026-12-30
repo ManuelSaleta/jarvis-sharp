@@ -129,20 +129,28 @@ public class AppMentionEventHandler(
             return;
         }
 
+        var cardUpdateNote = string.Empty;
         if (slackProvider != null &&
             !string.IsNullOrWhiteSpace(updatedIncident.SlackChannelId) &&
             !string.IsNullOrWhiteSpace(updatedIncident.SlackMessageTs))
         {
-            await slackProvider.UpdateAsync(updatedIncident.SlackMessageTs, new Message
+            var updateResp = await slackProvider.UpdateAsync(updatedIncident.SlackMessageTs, new Message
             {
                 Channel = updatedIncident.SlackChannelId,
                 Text = $"🔄 Updated Proposal [{updatedIncident.IncidentId}]: {updatedIncident.AlertTitle}",
                 Blocks = BlockKitBuilder.BuildIncidentProposalRawBlocks(updatedIncident)
             });
+
+            if (updateResp is { IsSuccess: false })
+            {
+                logger.LogWarning("Failed to update proposal card for incident {IncidentId}: {Error}",
+                    updatedIncident.IncidentId, updateResp.Error);
+                cardUpdateNote = "\n\n_⚠️ Note: Failed to refresh the parent proposal card in-place._";
+            }
         }
 
         var replyText = $"🔄 *Updated Triage Proposal for `{updatedIncident.IncidentId}`* (requested by <@{verifiedUser}>):\n" +
-                        $"{revisedProposal.Summary}\n\n*Root Cause:* {revisedProposal.RootCause}";
+                        $"{revisedProposal.Summary}\n\n*Root Cause:* {revisedProposal.RootCause}{cardUpdateNote}";
         await PostReplyAsync(channelId, threadTs, replyText);
     }
 

@@ -100,10 +100,14 @@ public class McpAndHitlWorkflowTests
     public async Task KestrelHost_ShouldProtectMcpAndGrafanaEndpointsWithBearerAuth_AndServeHealthProbes()
     {
         var origSecret = Environment.GetEnvironmentVariable("WEBHOOK_SECRET_TOKEN");
+        var origGrafanaToken = Environment.GetEnvironmentVariable("GRAFANA_WEBHOOK_TOKEN");
+        var origMcpToken = Environment.GetEnvironmentVariable("MCP_AUTH_TOKEN");
         try
         {
             const string secret = "kestrel-test-secret-token-32bytes";
             Environment.SetEnvironmentVariable("WEBHOOK_SECRET_TOKEN", secret);
+            Environment.SetEnvironmentVariable("GRAFANA_WEBHOOK_TOKEN", null);
+            Environment.SetEnvironmentVariable("MCP_AUTH_TOKEN", null);
 
             var builder = JarvisSharpHost.CreateBuilder(includeHostedWorkers: false);
             builder.WebHost.UseTestServer();
@@ -161,6 +165,8 @@ public class McpAndHitlWorkflowTests
         finally
         {
             Environment.SetEnvironmentVariable("WEBHOOK_SECRET_TOKEN", origSecret);
+            Environment.SetEnvironmentVariable("GRAFANA_WEBHOOK_TOKEN", origGrafanaToken);
+            Environment.SetEnvironmentVariable("MCP_AUTH_TOKEN", origMcpToken);
         }
     }
 
